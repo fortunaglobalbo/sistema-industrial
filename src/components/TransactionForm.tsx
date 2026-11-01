@@ -47,6 +47,7 @@ const formSchema = z.object({
   supervisorName: z.string().min(1, 'El nombre de la supervisora/jefe es requerido'),
   transactionType: z.enum(['devolucion', 'entrega', 'intercambio', 'dotacion', 'desuso']),
   signatureUrl: z.string().nullable().optional(),
+  observations: z.string().trim().max(3000, 'Máximo 3000 caracteres.').optional(),
   items: z.array(itemSchema).min(1, 'Debe agregar al menos un insumo a la transacción'),
 });
 
@@ -124,6 +125,7 @@ export default function TransactionForm({ onSuccess }: TransactionFormProps) {
       supervisorName: '',
       transactionType: 'dotacion',
       signatureUrl: '',
+      observations: '',
       items: [{ itemName: '', category: 'EPP (Protección)', quantity: 1, unit: 'pza', conditionReason: 'nuevo', photoUrl: null }],
     },
   });
@@ -461,6 +463,7 @@ export default function TransactionForm({ onSuccess }: TransactionFormProps) {
         workerId: values.workerId,
         supervisorName: values.supervisorName,
         transactionType: values.transactionType,
+        observations: values.observations,
         signatureUrl: '',
         items: values.items.map((item) => ({
           itemName: item.itemName,
@@ -1034,6 +1037,15 @@ export default function TransactionForm({ onSuccess }: TransactionFormProps) {
                 })}
               </div>
             </div>
+          )}
+
+          {selectedWorker && !isEditingWorker && (
+            <section className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+              <label htmlFor="acta-observations" className="block text-base font-bold text-slate-800">Observaciones <span className="text-xs font-normal text-slate-500">(opcional)</span></label>
+              <textarea id="acta-observations" {...register('observations')} rows={3} maxLength={3000} placeholder="Detalle aclaraciones sobre la entrega, devolución o estado de los insumos…" className="w-full text-sm border border-slate-300 bg-slate-50 rounded-xl px-3 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"/>
+              <p className="text-xs text-slate-500">Se guardarán con el acta y aparecerán en la impresión y en Word.</p>
+              {errors.observations && <p role="alert" className="text-xs text-red-600">{errors.observations.message}</p>}
+            </section>
           )}
 
           {/* SECCIÓN 3: CONFIRMAR REGISTRO */}

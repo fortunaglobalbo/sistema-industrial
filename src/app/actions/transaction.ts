@@ -21,6 +21,7 @@ export interface TransactionItemData {
 }
 
 export interface TransactionData {
+  observations?: string;
   workerId: string;
   supervisorName: string;
   supervisorRoleTitle?: string;
@@ -282,6 +283,12 @@ function sanitizeCategoryForEnum(cat: string): string {
  */
 export async function registerTransaction(data: TransactionData) {
   try {
+    if (data.observations !== undefined && (typeof data.observations !== 'string' || data.observations.trim().length > 3000)) return { success: false, error: 'Las observaciones deben tener como máximo 3000 caracteres.' };
+    const observations = data.observations?.trim() || '';
+    if (observations) {
+      const { error } = await supabase.from('transactions').select('observations').limit(0);
+      if (error) return { success: false, error: 'No se pudo comprobar el guardado de observaciones. Aplica la actualización 011 en Supabase y vuelve a intentar.' };
+    }
     if (data.items.some(item => item.unit !== undefined && !['pza', 'par', 'metros'].includes(item.unit))) {
       return { success: false, error: 'Selecciona una unidad válida: Pza, Par o Metros.' };
     }
@@ -299,6 +306,7 @@ export async function registerTransaction(data: TransactionData) {
           supervisor_name: data.supervisorName,
           transaction_type: targetType,
           signature_url: data.signatureUrl || '',
+          ...(observations ? { observations } : {}),
         },
       ])
       .select()
@@ -314,6 +322,7 @@ export async function registerTransaction(data: TransactionData) {
             supervisor_name: data.supervisorName,
             transaction_type: targetType,
             signature_url: data.signatureUrl || '',
+          ...(observations ? { observations } : {}),
           },
         ])
         .select()
@@ -476,6 +485,7 @@ export async function getTransactionDetails(id: string) {
         supervisorName: trans.supervisor_name,
         transactionType: trans.transaction_type,
         signatureUrl: trans.signature_url,
+        observations: trans.observations || '',
         worker: {
           fullName: trans.workers ? trans.workers.full_name : 'No especificado',
           ci: trans.workers ? trans.workers.ci : 'S/N',

@@ -24,6 +24,7 @@ interface TransactionItem {
 }
 
 interface Transaction {
+  observations?: string;
   id: string;
   folio: string;
   createdAt: string;
@@ -191,6 +192,7 @@ export default function PrintReceipt({ transaction, items, onBack }: PrintReceip
           ))}
         </tbody>
       </table>
+      {transaction.observations?.trim() && <div className="mt-4 mb-4 border border-slate-300 rounded p-3 text-sm break-inside-avoid"><strong>OBSERVACIONES:</strong><p className="whitespace-pre-wrap break-words mt-1">{transaction.observations}</p></div>}
 
       {/* Bloque de Firmas y Términos */}
       <p className="text-[9px] text-slate-500 leading-relaxed mb-4 text-justify">

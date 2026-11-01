@@ -33,6 +33,7 @@ export interface TransactionItemInfo {
 }
 
 export interface TransactionInfo {
+  observations?: string;
   id: string;
   folio: string;
   createdAt: string;
@@ -612,6 +613,7 @@ export async function exportActaToDocx(
           workerTable,
           itemsHeaderParagraph,
           itemsTable,
+          ...(transaction.observations?.trim() ? [new Paragraph({spacing:{before:180,after:120},children:[new TextRun({text:'OBSERVACIONES:',bold:true,size:18}),...transaction.observations.split(/\r?\n/).map(line=>new TextRun({text:line,break:1,size:18}))]})] : []),
           termsParagraph,
           signaturesTable,
         ],
