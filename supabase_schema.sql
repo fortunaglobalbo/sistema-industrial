@@ -380,6 +380,42 @@ ALTER TABLE team_meeting_minutes ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Permitir todo a todos en team_meeting_minutes" ON team_meeting_minutes;
 CREATE POLICY "Permitir todo a todos en team_meeting_minutes" ON team_meeting_minutes FOR ALL USING (true) WITH CHECK (true);
 
+-- 26. Módulo de Secretaría: Recepción, Derivación y Archivo Digital (secretaria_documents)
+CREATE SEQUENCE IF NOT EXISTS public.secretaria_correlative_seq START WITH 1;
+
+CREATE TABLE IF NOT EXISTS public.secretaria_documents (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    correlative_number INTEGER NOT NULL DEFAULT nextval('public.secretaria_correlative_seq') UNIQUE,
+    flow_direction TEXT NOT NULL DEFAULT 'ENTRADA' CHECK (flow_direction IN ('ENTRADA', 'SALIDA')),
+    doc_type TEXT NOT NULL,
+    cite_number TEXT NOT NULL DEFAULT 'S/N',
+    received_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    received_time TEXT NOT NULL DEFAULT '08:30',
+    sender_unit TEXT NOT NULL,
+    sender_name TEXT NOT NULL DEFAULT '',
+    target_area TEXT NOT NULL,
+    target_person TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL,
+    folios TEXT NOT NULL DEFAULT '1',
+    priority TEXT NOT NULL DEFAULT 'Normal' CHECK (priority IN ('Normal', 'Urgente', 'Muy Urgente')),
+    status TEXT NOT NULL DEFAULT 'Recibido',
+    observations TEXT NOT NULL DEFAULT '',
+    attachments JSONB NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(attachments) = 'array'),
+    created_by TEXT NOT NULL DEFAULT 'Secretaría',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT timezone('utc'::text, now()),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_secretaria_docs_date ON public.secretaria_documents(received_date DESC, correlative_number DESC);
+CREATE INDEX IF NOT EXISTS idx_secretaria_docs_area ON public.secretaria_documents(target_area);
+CREATE INDEX IF NOT EXISTS idx_secretaria_docs_type ON public.secretaria_documents(doc_type);
+CREATE INDEX IF NOT EXISTS idx_secretaria_docs_sender ON public.secretaria_documents(sender_unit);
+CREATE INDEX IF NOT EXISTS idx_secretaria_docs_status ON public.secretaria_documents(status);
+
+ALTER TABLE public.secretaria_documents ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Permitir todo a todos en secretaria_documents" ON public.secretaria_documents;
+CREATE POLICY "Permitir todo a todos en secretaria_documents" ON public.secretaria_documents FOR ALL USING (true) WITH CHECK (true);
+
 
 
 

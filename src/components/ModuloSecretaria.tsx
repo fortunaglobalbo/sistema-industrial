@@ -1,0 +1,2238 @@
+'use client';
+
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  FileText,
+  FolderOpen,
+  Upload,
+  Download,
+  Eye,
+  Printer,
+  Plus,
+  Search,
+  Trash2,
+  Edit2,
+  CheckCircle2,
+  Check,
+  ArrowRight,
+  Paperclip,
+  FileSpreadsheet,
+  Image as ImageIcon,
+  File as FileIcon,
+  X,
+  RefreshCw,
+  Copy,
+  Database,
+  Settings2,
+  Sliders,
+  Sparkles,
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
+import Swal from 'sweetalert2';
+import { supabase } from '@/lib/supabase';
+import {
+  getSecretariaDocuments,
+  getNextSecretariaCorrelative,
+  saveSecretariaDocument,
+  deleteSecretariaDocument,
+  syncLocalSecretariaToSupabase,
+} from '@/app/actions/secretaria';
+import {
+  SecretariaAttachment,
+  SecretariaDocument,
+  SecretariaDocumentInput,
+  SecretariaFlowDirection,
+  SecretariaPriority,
+  SECRETARIA_AREA_OPTIONS,
+  SECRETARIA_DOC_TYPES,
+  SECRETARIA_EXTRA_DOC_TYPES,
+  SECRETARIA_PRIMARY_DOC_TYPES,
+  SECRETARIA_PRIORITY_OPTIONS,
+  SECRETARIA_SENDER_OPTIONS,
+  SECRETARIA_SQL_MIGRATION,
+  SECRETARIA_STATUS_OPTIONS,
+  formatFileSize,
+  formatFriendlyLabel,
+  getFileKind,
+} from '@/lib/secretariaTypes';
+import { downloadSecretariaExcel } from '@/lib/secretariaExcel';
+
+const LOCAL_STORAGE_KEY = 'ende_secretaria_docs_v1';
+const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024;
+const ALLOWED_EXTENSIONS = new Set([
+  'pdf',
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'csv',
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+]);
+
+type ViewMode = 'register' | 'files' | 'print';
+type QuickPill = 'TODOS' | 'NOTA' | 'CARTA' | 'INFORME' | 'SIN_ARCHIVO';
+
+interface ModuloSecretariaProps {
+  currentUserName?: string;
+}
+
+function createDemoRecords(): SecretariaDocument[] {
+  const today = new Date().toISOString().split('T')[0];
+  const nowIso = new Date().toISOString();
+  return [
+    {
+      id: 'demo-sec-1',
+      correlative_number: 1,
+      flow_direction: 'ENTRADA',
+      doc_type: 'NOTA',
+      cite_number: 'GG-0142/2026',
+      received_date: today,
+      received_time: '08:45',
+      sender_unit: 'GERENCIA GENERAL',
+      sender_name: '',
+      target_area: 'SUPERINTENDENCIA TÉCNICA',
+      target_person: '',
+      subject: 'COORDINACIÓN PARA MANTENIMIENTO PROGRAMADO EN SUBESTACIONES',
+      folios: '3',
+      priority: 'Urgente',
+      status: 'Derivado',
+      observations: 'Ejemplo demostrativo.',
+      attachments: [],
+      created_by: 'Secretaría',
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: 'demo-sec-2',
+      correlative_number: 2,
+      flow_direction: 'ENTRADA',
+      doc_type: 'INFORME',
+      cite_number: 'INF-SI-088/2026',
+      received_date: today,
+      received_time: '09:30',
+      sender_unit: 'SEGURIDAD INDUSTRIAL Y SALUD OCUPACIONAL',
+      sender_name: '',
+      target_area: 'GERENCIA GENERAL',
+      target_person: '',
+      subject: 'INFORME MENSUAL DE INSPECCIÓN DE EXTINTORES Y EPP',
+      folios: '12',
+      priority: 'Normal',
+      status: 'Recibido',
+      observations: '',
+      attachments: [],
+      created_by: 'Secretaría',
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      id: 'demo-sec-3',
+      correlative_number: 3,
+      flow_direction: 'ENTRADA',
+      doc_type: 'CARTA',
+      cite_number: 'EXT-019/2026',
+      received_date: today,
+      received_time: '10:15',
+      sender_unit: 'INSTITUCIÓN EXTERNA / PROVEEDOR / USUARIO',
+      sender_name: 'PROVEEDORA ELÉCTRICA S.R.L.',
+      target_area: 'ADQUISICIONES',
+      target_person: '',
+      subject: 'ENTREGA DE PROFORMA DE MATERIALES DE SEGURIDAD',
+      folios: '5',
+      priority: 'Normal',
+      status: 'En Trámite',
+      observations: '',
+      attachments: [],
+      created_by: 'Secretaría',
+      created_at: nowIso,
+      updated_at: nowIso,
+    },
+  ];
+}
+
+function sanitizeFileName(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/_+/g, '_')
+    .slice(0, 90);
+}
+
+function getDocTypeBadge(docType: string): string {
+  const upper = docType.toUpperCase();
+  if (upper.includes('NOTA')) return 'bg-blue-100 text-[#002f6c] border-blue-200';
+  if (upper.includes('CARTA')) return 'bg-indigo-100 text-indigo-900 border-indigo-200';
+  if (upper.includes('INFORME')) return 'bg-emerald-100 text-emerald-900 border-emerald-200';
+  if (upper.includes('MEMOR')) return 'bg-amber-100 text-amber-900 border-amber-200';
+  if (upper.includes('CIRCULAR')) return 'bg-sky-100 text-sky-900 border-sky-200';
+  return 'bg-slate-100 text-slate-800 border-slate-200';
+}
+
+function getStatusBadge(status: string): string {
+  switch (status) {
+    case 'Recibido':
+      return 'bg-sky-50 text-sky-900 border-sky-300';
+    case 'Derivado':
+      return 'bg-amber-50 text-amber-900 border-amber-300';
+    case 'En Trámite':
+      return 'bg-orange-50 text-orange-900 border-orange-300';
+    case 'Atendido':
+      return 'bg-emerald-50 text-emerald-900 border-emerald-300';
+    case 'Archivado':
+      return 'bg-slate-100 text-slate-700 border-slate-300';
+    default:
+      return 'bg-slate-50 text-slate-700 border-slate-300';
+  }
+}
+
+export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: ModuloSecretariaProps) {
+  const [documents, setDocuments] = useState<SecretariaDocument[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [dbReady, setDbReady] = useState(true);
+  const [localPendingCount, setLocalPendingCount] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+
+  const [viewMode, setViewMode] = useState<ViewMode>('register');
+  const [showCloudModal, setShowCloudModal] = useState(false);
+
+  // Filtros simples en "Mis Archivos"
+  const [quickPill, setQuickPill] = useState<QuickPill>('TODOS');
+  const [filterArea, setFilterArea] = useState('TODOS');
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // Estado del formulario guiado (Pasos 1 → 2 → 3 → 4)
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [showAutoSealEditor, setShowAutoSealEditor] = useState(false);
+  const [showOptionalDetails, setShowOptionalDetails] = useState(false);
+  const [showOtherTypePicker, setShowOtherTypePicker] = useState(false);
+
+  const [correlativeNumber, setCorrelativeNumber] = useState<number | string>(1);
+  const [flowDirection, setFlowDirection] = useState<SecretariaFlowDirection>('ENTRADA');
+  const [docType, setDocType] = useState<string>('NOTA');
+  const [customDocType, setCustomDocType] = useState('');
+  const [citeNumber, setCiteNumber] = useState('');
+  const [receivedDate, setReceivedDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [receivedTime, setReceivedTime] = useState(() => {
+    const now = new Date();
+    return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  });
+  const [senderUnit, setSenderUnit] = useState<string>('GERENCIA GENERAL');
+  const [customSenderUnit, setCustomSenderUnit] = useState('');
+  const [senderName, setSenderName] = useState('');
+  const [targetArea, setTargetArea] = useState<string>('SUPERINTENDENCIA TÉCNICA');
+  const [customTargetArea, setCustomTargetArea] = useState('');
+  const [targetPerson, setTargetPerson] = useState('');
+  const [subject, setSubject] = useState('');
+  const [folios, setFolios] = useState('1');
+  const [priority, setPriority] = useState<SecretariaPriority>('Normal');
+  const [status, setStatus] = useState<string>('Recibido');
+  const [observations, setObservations] = useState('');
+  const [attachments, setAttachments] = useState<SecretariaAttachment[]>([]);
+
+  const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [isDraggingForm, setIsDraggingForm] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [attachingDocId, setAttachingDocId] = useState<string | null>(null);
+
+  // Visor modal de archivos
+  const [previewFile, setPreviewFile] = useState<{
+    attachment: SecretariaAttachment;
+    doc: SecretariaDocument;
+  } | null>(null);
+
+  // Impresión (Libro General o Boleta Individual)
+  const [printMode, setPrintMode] = useState<'book' | 'slip'>('book');
+  const [printSlipDoc, setPrintSlipDoc] = useState<SecretariaDocument | null>(null);
+  const [showPrintSettings, setShowPrintSettings] = useState(false);
+  const [printTitle, setPrintTitle] = useState('ENDE DEORURO S.A. · SECRETARÍA GENERAL');
+  const [printSubtitle, setPrintSubtitle] = useState(
+    'LIBRO OFICIAL DE RECEPCIÓN Y DERIVACIÓN DE CORRESPONDENCIA'
+  );
+  const [printSignLeft, setPrintSignLeft] = useState('SECRETARÍA / RECEPCIÓN ENDE DEORURO');
+  const [printSignRight, setPrintSignRight] = useState('V° B° JEFATURA / GERENCIA');
+
+  const formFileInputRef = useRef<HTMLInputElement | null>(null);
+  const rowFileInputRef = useRef<HTMLInputElement | null>(null);
+  const rowUploadTargetRef = useRef<SecretariaDocument | null>(null);
+
+  useEffect(() => {
+    void loadDocuments(true);
+  }, []);
+
+  const readLocalDocs = (): SecretariaDocument[] => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const writeLocalDocs = (docs: SecretariaDocument[]) => {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(docs));
+    } catch {
+      // Ignorar si localStorage está lleno
+    }
+  };
+
+  const loadDocuments = async (initialLoad = false) => {
+    setLoading(true);
+    try {
+      const res = await getSecretariaDocuments();
+      setDbReady(res.dbReady);
+
+      const localDocs = readLocalDocs();
+      let activeDocs: SecretariaDocument[];
+      if (res.dbReady) {
+        activeDocs = res.data;
+        setDocuments(res.data);
+        const realLocalPending = localDocs.filter((d) => !d.id.startsWith('demo-'));
+        setLocalPendingCount(realLocalPending.length);
+      } else {
+        activeDocs = localDocs;
+        setDocuments(localDocs);
+        setLocalPendingCount(localDocs.length);
+      }
+
+      if (initialLoad) {
+        const nextCorr =
+          activeDocs.length > 0 ? Math.max(...activeDocs.map((d) => d.correlative_number)) + 1 : 1;
+        setCorrelativeNumber(nextCorr);
+        if (activeDocs.length > 0) {
+          setViewMode('files');
+        } else {
+          setViewMode('register');
+        }
+      }
+    } catch (err) {
+      console.error('Error cargando secretaría:', err);
+      setDbReady(false);
+      setDocuments(readLocalDocs());
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const uploadFilesToStorage = async (fileList: FileList | File[]): Promise<SecretariaAttachment[]> => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return [];
+
+    const uploaded: SecretariaAttachment[] = [];
+    const errors: string[] = [];
+    const yearMonth = new Date().toISOString().slice(0, 7);
+
+    for (const file of files) {
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      if (!ALLOWED_EXTENSIONS.has(ext)) {
+        errors.push(`${file.name}: formato no permitido.`);
+        continue;
+      }
+      if (file.size > MAX_FILE_SIZE_BYTES) {
+        errors.push(`${file.name}: supera 25 MB.`);
+        continue;
+      }
+
+      const cleanName = sanitizeFileName(file.name) || `documento.${ext || 'pdf'}`;
+      const randomPart = Math.random().toString(36).slice(2, 9);
+      const basePath = `${yearMonth}/${Date.now()}_${randomPart}_${cleanName}`;
+
+      let usedBucket = 'secretaria-docs';
+      let finalPath = basePath;
+
+      const primaryUpload = await supabase.storage
+        .from('secretaria-docs')
+        .upload(basePath, file, { cacheControl: '3600', upsert: false });
+
+      if (primaryUpload.error) {
+        usedBucket = 'evidences';
+        finalPath = `secretaria/${basePath}`;
+        const fallbackUpload = await supabase.storage
+          .from('evidences')
+          .upload(finalPath, file, { cacheControl: '3600', upsert: false });
+
+        if (fallbackUpload.error) {
+          errors.push(`${file.name}: ${fallbackUpload.error.message}`);
+          continue;
+        }
+      }
+
+      const {
+        data: { publicUrl },
+      } = supabase.storage.from(usedBucket).getPublicUrl(finalPath);
+
+      uploaded.push({
+        id: `${Date.now()}_${randomPart}`,
+        name: file.name,
+        url: publicUrl,
+        storagePath: finalPath,
+        bucket: usedBucket,
+        mimeType: file.type || 'application/octet-stream',
+        sizeBytes: file.size,
+        uploadedAt: new Date().toISOString(),
+      });
+    }
+
+    if (errors.length > 0) {
+      Swal.fire({
+        icon: uploaded.length > 0 ? 'warning' : 'error',
+        title: 'Aviso al subir archivo',
+        text: errors.join('\n'),
+      });
+    }
+
+    return uploaded;
+  };
+
+  const resetForm = async () => {
+    setEditingId(null);
+    setShowAutoSealEditor(false);
+    setShowOptionalDetails(false);
+    setShowOtherTypePicker(false);
+
+    let nextNum =
+      documents.length > 0 ? Math.max(...documents.map((d) => d.correlative_number)) + 1 : 1;
+    if (dbReady) {
+      const nextRes = await getNextSecretariaCorrelative();
+      if (nextRes.dbReady) nextNum = nextRes.next;
+    }
+
+    const now = new Date();
+    setCorrelativeNumber(nextNum);
+    setFlowDirection('ENTRADA');
+    setDocType('NOTA');
+    setCustomDocType('');
+    setCiteNumber('');
+    setReceivedDate(now.toISOString().split('T')[0]);
+    setReceivedTime(
+      `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+    );
+    setSenderUnit('GERENCIA GENERAL');
+    setCustomSenderUnit('');
+    setSenderName('');
+    setTargetArea('SUPERINTENDENCIA TÉCNICA');
+    setCustomTargetArea('');
+    setTargetPerson('');
+    setSubject('');
+    setFolios('1');
+    setPriority('Normal');
+    setStatus('Recibido');
+    setObservations('');
+    setAttachments([]);
+  };
+
+  const handleOpenNew = async () => {
+    await resetForm();
+    setViewMode('register');
+  };
+
+  const handleOpenEdit = (doc: SecretariaDocument) => {
+    setEditingId(doc.id);
+    setShowAutoSealEditor(false);
+    setCorrelativeNumber(doc.correlative_number);
+    setFlowDirection(doc.flow_direction);
+
+    if ((SECRETARIA_PRIMARY_DOC_TYPES as readonly string[]).includes(doc.doc_type)) {
+      setDocType(doc.doc_type);
+      setShowOtherTypePicker(false);
+      setCustomDocType('');
+    } else if ((SECRETARIA_DOC_TYPES as readonly string[]).includes(doc.doc_type)) {
+      setDocType(doc.doc_type);
+      setShowOtherTypePicker(true);
+      setCustomDocType('');
+    } else {
+      setDocType('OTRO');
+      setShowOtherTypePicker(true);
+      setCustomDocType(doc.doc_type);
+    }
+
+    setCiteNumber(doc.cite_number === 'S/N' ? '' : doc.cite_number);
+    setReceivedDate(doc.received_date);
+    setReceivedTime(doc.received_time || '08:30');
+
+    if (SECRETARIA_SENDER_OPTIONS.some((o) => o.value === doc.sender_unit)) {
+      setSenderUnit(doc.sender_unit);
+      setCustomSenderUnit('');
+    } else {
+      setSenderUnit('OTRO');
+      setCustomSenderUnit(doc.sender_unit);
+    }
+    setSenderName(doc.sender_name || '');
+
+    if (SECRETARIA_AREA_OPTIONS.some((o) => o.value === doc.target_area)) {
+      setTargetArea(doc.target_area);
+      setCustomTargetArea('');
+    } else {
+      setTargetArea('OTRO');
+      setCustomTargetArea(doc.target_area);
+    }
+    setTargetPerson(doc.target_person || '');
+
+    setSubject(doc.subject);
+    setFolios(doc.folios || '1');
+    setPriority(doc.priority);
+    setStatus(doc.status);
+    setObservations(doc.observations || '');
+    setAttachments(doc.attachments || []);
+    setShowOptionalDetails(
+      Boolean(
+        (doc.cite_number && doc.cite_number !== 'S/N') ||
+          doc.sender_name ||
+          doc.target_person ||
+          doc.observations ||
+          doc.priority !== 'Normal'
+      )
+    );
+    setViewMode('register');
+  };
+
+  const handleFormFiles = async (fileList: FileList | File[]) => {
+    setUploadingFiles(true);
+    const uploaded = await uploadFilesToStorage(fileList);
+    setUploadingFiles(false);
+    if (uploaded.length > 0) {
+      setAttachments((prev) => [...prev, ...uploaded]);
+      if (!subject.trim()) {
+        const suggested = uploaded[0].name
+          .replace(/\.[^.]+$/, '')
+          .replace(/[_-]+/g, ' ')
+          .trim();
+        if (suggested) setSubject(suggested);
+      }
+    }
+  };
+
+  const buildPayloadFromForm = (overrideCorr?: number): SecretariaDocumentInput | null => {
+    const finalDocType = docType === 'OTRO' ? customDocType.trim() : docType;
+    const finalSender = senderUnit === 'OTRO' ? customSenderUnit.trim() : senderUnit;
+    const finalArea = targetArea === 'OTRO' ? customTargetArea.trim() : targetArea;
+
+    if (!finalDocType) {
+      Swal.fire({ icon: 'warning', title: 'Paso 1 incompleto', text: 'Elige o escribe el tipo de documento.' });
+      return null;
+    }
+    if (!finalSender) {
+      Swal.fire({ icon: 'warning', title: 'Paso 2 incompleto', text: 'Indica de quién viene el documento.' });
+      return null;
+    }
+    if (!finalArea) {
+      Swal.fire({ icon: 'warning', title: 'Paso 2 incompleto', text: 'Indica a qué área va el documento.' });
+      return null;
+    }
+    if (!subject.trim()) {
+      Swal.fire({ icon: 'warning', title: 'Paso 3 incompleto', text: 'Escribe brevemente de qué trata el documento.' });
+      return null;
+    }
+
+    return {
+      correlativeNumber: overrideCorr || (correlativeNumber ? Number(correlativeNumber) : undefined),
+      flowDirection,
+      docType: finalDocType.toUpperCase(),
+      citeNumber: citeNumber.trim() || 'S/N',
+      receivedDate,
+      receivedTime,
+      senderUnit: finalSender.toUpperCase(),
+      senderName: senderName.trim().toUpperCase(),
+      targetArea: finalArea.toUpperCase(),
+      targetPerson: targetPerson.trim().toUpperCase(),
+      subject: subject.trim().toUpperCase(),
+      folios: folios.trim() || '1',
+      priority,
+      status,
+      observations: observations.trim(),
+      attachments,
+      createdBy: currentUserName,
+    };
+  };
+
+  const persistDocumentLocally = (payload: SecretariaDocumentInput, editId: string | null) => {
+    const current = readLocalDocs();
+    const nowIso = new Date().toISOString();
+    const nextCorr =
+      payload.correlativeNumber ||
+      (current.length > 0 ? Math.max(...current.map((d) => d.correlative_number)) + 1 : 1);
+
+    let updatedList: SecretariaDocument[];
+    if (editId) {
+      updatedList = current.map((item) =>
+        item.id === editId
+          ? {
+              ...item,
+              correlative_number: nextCorr,
+              flow_direction: payload.flowDirection,
+              doc_type: payload.docType,
+              cite_number: payload.citeNumber || 'S/N',
+              received_date: payload.receivedDate,
+              received_time: payload.receivedTime || '08:30',
+              sender_unit: payload.senderUnit,
+              sender_name: payload.senderName || '',
+              target_area: payload.targetArea,
+              target_person: payload.targetPerson || '',
+              subject: payload.subject,
+              folios: payload.folios || '1',
+              priority: payload.priority,
+              status: payload.status,
+              observations: payload.observations || '',
+              attachments: payload.attachments,
+              updated_at: nowIso,
+            }
+          : item
+      );
+    } else {
+      const newDoc: SecretariaDocument = {
+        id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        correlative_number: nextCorr,
+        flow_direction: payload.flowDirection,
+        doc_type: payload.docType,
+        cite_number: payload.citeNumber || 'S/N',
+        received_date: payload.receivedDate,
+        received_time: payload.receivedTime || '08:30',
+        sender_unit: payload.senderUnit,
+        sender_name: payload.senderName || '',
+        target_area: payload.targetArea,
+        target_person: payload.targetPerson || '',
+        subject: payload.subject,
+        folios: payload.folios || '1',
+        priority: payload.priority,
+        status: payload.status,
+        observations: payload.observations || '',
+        attachments: payload.attachments,
+        created_by: payload.createdBy || 'Secretaría',
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      updatedList = [newDoc, ...current];
+    }
+
+    updatedList.sort((a, b) => b.correlative_number - a.correlative_number);
+    writeLocalDocs(updatedList);
+    setDocuments(updatedList);
+    setLocalPendingCount(updatedList.length);
+  };
+
+  const handleSaveSubmit = async (e: React.FormEvent, overrideCorr?: number) => {
+    e.preventDefault();
+    const payload = buildPayloadFromForm(overrideCorr);
+    if (!payload) return;
+
+    setIsSubmitting(true);
+    const isLocalRecord = editingId?.startsWith('local-') || editingId?.startsWith('demo-');
+
+    if (dbReady && !isLocalRecord) {
+      const res = await saveSecretariaDocument(payload, editingId || undefined);
+      setIsSubmitting(false);
+
+      if (!res.dbReady) {
+        setDbReady(false);
+        persistDocumentLocally(payload, editingId);
+        Swal.fire({
+          icon: 'success',
+          title: 'Documento guardado',
+          text: 'Guardado en respaldo local (la nube se sincronizará cuando se active la tabla).',
+          timer: 2000,
+          showConfirmButton: false,
+        });
+        setViewMode('files');
+        return;
+      }
+
+      if (res.isDuplicate && res.nextAvailable) {
+        const confirm = await Swal.fire({
+          icon: 'warning',
+          title: 'Número correlativo ya usado',
+          text: `¿Guardar con el número #${res.nextAvailable}?`,
+          showCancelButton: true,
+          confirmButtonColor: '#002f6c',
+          confirmButtonText: `Usar #${res.nextAvailable}`,
+          cancelButtonText: 'Cancelar',
+        });
+        if (confirm.isConfirmed) {
+          setCorrelativeNumber(res.nextAvailable);
+          await handleSaveSubmit(e, res.nextAvailable);
+        }
+        return;
+      }
+
+      if (!res.success) {
+        Swal.fire({ icon: 'error', title: 'No se pudo guardar', text: res.error || 'Error inesperado' });
+        return;
+      }
+
+      await loadDocuments();
+      Swal.fire({
+        icon: 'success',
+        title: editingId ? 'Cambios guardados' : 'Documento registrado',
+        text: `Registro #${res.record?.correlative_number} listo en Mis Archivos.`,
+        timer: 1600,
+        showConfirmButton: false,
+      });
+      setViewMode('files');
+      return;
+    }
+
+    persistDocumentLocally(payload, editingId);
+    setIsSubmitting(false);
+    Swal.fire({
+      icon: 'success',
+      title: editingId ? 'Cambios guardados' : 'Documento registrado',
+      timer: 1500,
+      showConfirmButton: false,
+    });
+    setViewMode('files');
+  };
+
+  const handleQuickStatusChange = async (doc: SecretariaDocument, newStatus: string) => {
+    const payload: SecretariaDocumentInput = {
+      correlativeNumber: doc.correlative_number,
+      flowDirection: doc.flow_direction,
+      docType: doc.doc_type,
+      citeNumber: doc.cite_number,
+      receivedDate: doc.received_date,
+      receivedTime: doc.received_time,
+      senderUnit: doc.sender_unit,
+      senderName: doc.sender_name,
+      targetArea: doc.target_area,
+      targetPerson: doc.target_person,
+      subject: doc.subject,
+      folios: doc.folios,
+      priority: doc.priority,
+      status: newStatus,
+      observations: doc.observations,
+      attachments: doc.attachments,
+      createdBy: doc.created_by,
+    };
+
+    if (dbReady && !doc.id.startsWith('local-') && !doc.id.startsWith('demo-')) {
+      const res = await saveSecretariaDocument(payload, doc.id);
+      if (res.success && res.record) {
+        setDocuments((prev) => prev.map((d) => (d.id === doc.id ? res.record! : d)));
+      }
+    } else {
+      persistDocumentLocally(payload, doc.id);
+    }
+  };
+
+  const handleAttachToExistingRow = async (doc: SecretariaDocument, fileList: FileList | File[]) => {
+    setAttachingDocId(doc.id);
+    const uploaded = await uploadFilesToStorage(fileList);
+    if (uploaded.length === 0) {
+      setAttachingDocId(null);
+      return;
+    }
+
+    const updatedAttachments = [...doc.attachments, ...uploaded];
+    const payload: SecretariaDocumentInput = {
+      correlativeNumber: doc.correlative_number,
+      flowDirection: doc.flow_direction,
+      docType: doc.doc_type,
+      citeNumber: doc.cite_number,
+      receivedDate: doc.received_date,
+      receivedTime: doc.received_time,
+      senderUnit: doc.sender_unit,
+      senderName: doc.sender_name,
+      targetArea: doc.target_area,
+      targetPerson: doc.target_person,
+      subject: doc.subject,
+      folios: doc.folios,
+      priority: doc.priority,
+      status: doc.status,
+      observations: doc.observations,
+      attachments: updatedAttachments,
+      createdBy: doc.created_by,
+    };
+
+    if (dbReady && !doc.id.startsWith('local-') && !doc.id.startsWith('demo-')) {
+      const res = await saveSecretariaDocument(payload, doc.id);
+      if (res.success && res.record) {
+        setDocuments((prev) => prev.map((d) => (d.id === doc.id ? res.record! : d)));
+      }
+    } else {
+      persistDocumentLocally(payload, doc.id);
+    }
+
+    setAttachingDocId(null);
+    Swal.fire({
+      icon: 'success',
+      title: 'Archivo subido',
+      text: `Adjuntado al registro #${doc.correlative_number}.`,
+      timer: 1400,
+      showConfirmButton: false,
+    });
+  };
+
+  const handleDeleteDoc = async (doc: SecretariaDocument) => {
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `¿Eliminar registro #${doc.correlative_number}?`,
+      text: doc.subject,
+      showCancelButton: true,
+      confirmButtonColor: '#dc2626',
+      confirmButtonText: 'Eliminar',
+      cancelButtonText: 'Cancelar',
+    });
+    if (!confirm.isConfirmed) return;
+
+    if (dbReady && !doc.id.startsWith('local-') && !doc.id.startsWith('demo-')) {
+      const res = await deleteSecretariaDocument(doc.id);
+      if (!res.success) {
+        Swal.fire({ icon: 'error', title: 'Error', text: res.error || 'No se pudo eliminar.' });
+        return;
+      }
+      setDocuments((prev) => prev.filter((d) => d.id !== doc.id));
+    } else {
+      const nextList = readLocalDocs().filter((d) => d.id !== doc.id);
+      writeLocalDocs(nextList);
+      setDocuments(nextList);
+      setLocalPendingCount(nextList.length);
+    }
+  };
+
+  const handleLoadDemoExamples = () => {
+    const demos = createDemoRecords();
+    const existing = readLocalDocs();
+    const merged = [...demos, ...existing.filter((d) => !d.id.startsWith('demo-'))];
+    writeLocalDocs(merged);
+    setDocuments(merged);
+    setLocalPendingCount(merged.length);
+    setShowCloudModal(false);
+    setViewMode('files');
+  };
+
+  const handleCopySql = async () => {
+    try {
+      await navigator.clipboard.writeText(SECRETARIA_SQL_MIGRATION);
+      Swal.fire({
+        icon: 'success',
+        title: 'SQL copiado',
+        text: 'Pégalo en el SQL Editor de Supabase para activar la base compartida.',
+        timer: 2200,
+        showConfirmButton: false,
+      });
+    } catch {
+      Swal.fire({
+        icon: 'info',
+        title: 'Archivo SQL',
+        text: 'El script está en supabase/migrations/202612110012_secretaria.sql',
+      });
+    }
+  };
+
+  const handleSyncLocalToSupabase = async () => {
+    const localDocs = readLocalDocs().filter((d) => !d.id.startsWith('demo-'));
+    if (localDocs.length === 0) return;
+
+    setSyncing(true);
+    const inputs: SecretariaDocumentInput[] = localDocs.map((d) => ({
+      correlativeNumber: d.correlative_number,
+      flowDirection: d.flow_direction,
+      docType: d.doc_type,
+      citeNumber: d.cite_number,
+      receivedDate: d.received_date,
+      receivedTime: d.received_time,
+      senderUnit: d.sender_unit,
+      senderName: d.sender_name,
+      targetArea: d.target_area,
+      targetPerson: d.target_person,
+      subject: d.subject,
+      folios: d.folios,
+      priority: d.priority,
+      status: d.status,
+      observations: d.observations,
+      attachments: d.attachments,
+      createdBy: d.created_by,
+    }));
+
+    const res = await syncLocalSecretariaToSupabase(inputs);
+    setSyncing(false);
+
+    if (!res.success) {
+      Swal.fire({ icon: 'error', title: 'No se pudo sincronizar', text: res.error || 'Verifica la tabla.' });
+      return;
+    }
+
+    writeLocalDocs([]);
+    setLocalPendingCount(0);
+    setShowCloudModal(false);
+    await loadDocuments();
+    Swal.fire({
+      icon: 'success',
+      title: 'Sincronizado',
+      text: `Se subieron ${res.syncedCount} registro(s) a Supabase.`,
+      timer: 1800,
+      showConfirmButton: false,
+    });
+  };
+
+  const uniqueAreas = useMemo(
+    () => Array.from(new Set(documents.map((d) => d.target_area).filter(Boolean))).sort(),
+    [documents]
+  );
+
+  const counts = useMemo(() => {
+    return {
+      all: documents.length,
+      nota: documents.filter((d) => d.doc_type === 'NOTA').length,
+      carta: documents.filter((d) => d.doc_type === 'CARTA').length,
+      informe: documents.filter((d) => d.doc_type === 'INFORME').length,
+      noFile: documents.filter((d) => d.attachments.length === 0).length,
+    };
+  }, [documents]);
+
+  const filteredDocuments = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    return documents.filter((doc) => {
+      if (quickPill === 'NOTA' && doc.doc_type !== 'NOTA') return false;
+      if (quickPill === 'CARTA' && doc.doc_type !== 'CARTA') return false;
+      if (quickPill === 'INFORME' && doc.doc_type !== 'INFORME') return false;
+      if (quickPill === 'SIN_ARCHIVO' && doc.attachments.length > 0) return false;
+      if (filterArea !== 'TODOS' && doc.target_area !== filterArea) return false;
+
+      if (term) {
+        const hay = [
+          String(doc.correlative_number),
+          doc.doc_type,
+          doc.cite_number,
+          doc.sender_unit,
+          doc.target_area,
+          doc.subject,
+          ...doc.attachments.map((a) => a.name),
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(term)) return false;
+      }
+      return true;
+    });
+  }, [documents, quickPill, filterArea, searchTerm]);
+
+  const step1Done = Boolean(docType && (docType !== 'OTRO' || customDocType.trim()));
+  const step2Done = Boolean(
+    senderUnit &&
+      (senderUnit !== 'OTRO' || customSenderUnit.trim()) &&
+      targetArea &&
+      (targetArea !== 'OTRO' || customTargetArea.trim())
+  );
+  const step3Done = Boolean(subject.trim());
+
+  const resolvedSenderPreview =
+    senderUnit === 'OTRO'
+      ? formatFriendlyLabel(customSenderUnit || 'Otra procedencia')
+      : formatFriendlyLabel(senderUnit);
+  const resolvedAreaPreview =
+    targetArea === 'OTRO'
+      ? formatFriendlyLabel(customTargetArea || 'Otra área')
+      : formatFriendlyLabel(targetArea);
+  const resolvedTypePreview =
+    docType === 'OTRO'
+      ? formatFriendlyLabel(customDocType || 'Documento')
+      : formatFriendlyLabel(docType);
+
+  const openSlipPrint = (doc: SecretariaDocument) => {
+    setPrintMode('slip');
+    setPrintSlipDoc(doc);
+    setViewMode('print');
+  };
+
+  return (
+    <div className="space-y-4">
+      <input
+        ref={rowFileInputRef}
+        type="file"
+        multiple
+        accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,image/*"
+        className="hidden"
+        onChange={(e) => {
+          const target = rowUploadTargetRef.current;
+          if (target && e.target.files?.length) {
+            void handleAttachToExistingRow(target, e.target.files);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* BARRA SUPERIOR SIMPLE (2 VISTAS + EXPORTAR/IMPRIMIR) */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-2 flex flex-wrap items-center justify-between gap-2 print:hidden">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleOpenNew()}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition cursor-pointer ${
+              viewMode === 'register'
+                ? 'bg-[#002f6c] text-white shadow-md border border-amber-400/60'
+                : 'bg-blue-50 text-[#002f6c] hover:bg-blue-100 border border-blue-200'
+            }`}
+          >
+            <Plus className={`w-4 h-4 ${viewMode === 'register' ? 'text-amber-300' : 'text-[#002f6c]'}`} />
+            <span>{editingId ? 'Editando Documento' : 'Registrar Documento'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setViewMode('files')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition cursor-pointer ${
+              viewMode === 'files'
+                ? 'bg-[#002f6c] text-white shadow-md border border-amber-400/60'
+                : 'text-slate-700 hover:bg-slate-100 border border-transparent'
+            }`}
+          >
+            <FolderOpen className={`w-4 h-4 ${viewMode === 'files' ? 'text-amber-300' : 'text-amber-600'}`} />
+            <span>Mis Archivos</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                viewMode === 'files' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              {documents.length}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void downloadSecretariaExcel(filteredDocuments)}
+            disabled={filteredDocuments.length === 0}
+            className="flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer"
+            title="Descargar planilla en Excel"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setPrintMode('book');
+              setViewMode('print');
+            }}
+            disabled={documents.length === 0}
+            className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 transition cursor-pointer"
+            title="Imprimir libro"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Imprimir</span>
+          </button>
+
+          {(!dbReady || localPendingCount > 0) && (
+            <button
+              type="button"
+              onClick={() => setShowCloudModal(true)}
+              className="flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 px-3 py-2 rounded-xl text-xs font-bold border border-amber-300 transition cursor-pointer"
+              title="Opciones de nube y ejemplos"
+            >
+              <Database className="w-3.5 h-3.5 text-amber-600" />
+              <span>{dbReady ? 'Sincronizar' : 'Nube / Demo'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* =================================================================== */}
+      {/* VISTA 1: REGISTRAR DOCUMENTO (4 PASOS NUMERADOS, SIN SOBRECARGA)   */}
+      {/* =================================================================== */}
+      {viewMode === 'register' && (
+        <form
+          onSubmit={(e) => void handleSaveSubmit(e)}
+          className="max-w-3xl mx-auto bg-white rounded-3xl border border-slate-200 shadow-lg overflow-hidden"
+        >
+          {/* Cabecera compacta + Sello Automático */}
+          <div className="bg-gradient-to-r from-[#001e47] via-[#002f6c] to-[#003876] px-5 py-3.5 text-white flex flex-wrap items-center justify-between gap-2 border-b-2 border-amber-400">
+            <h2 className="text-sm sm:text-base font-black flex items-center gap-2">
+              <FileText className="w-4 h-4 text-amber-300" />
+              <span>{editingId ? `Editar Documento #${correlativeNumber}` : 'Nuevo Documento'}</span>
+            </h2>
+
+            <div className="flex items-center gap-2 bg-white/10 border border-white/20 rounded-xl px-3 py-1 text-[11px] font-semibold">
+              <span className="font-mono font-black text-amber-300">#{correlativeNumber}</span>
+              <span className="text-blue-100">· {receivedDate}</span>
+              <span className="text-blue-100 hidden sm:inline">· {receivedTime}</span>
+              <span className="text-blue-100">
+                · {flowDirection === 'ENTRADA' ? 'Entrada' : 'Salida'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAutoSealEditor((prev) => !prev)}
+                className="ml-1 text-amber-300 hover:underline font-bold cursor-pointer"
+              >
+                {showAutoSealEditor ? 'Ocultar' : 'Cambiar'}
+              </button>
+            </div>
+          </div>
+
+          {/* Ajuste opcional del sello automático */}
+          {showAutoSealEditor && (
+            <div className="bg-slate-50 border-b border-slate-200 px-5 py-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div>
+                <label className="font-bold text-slate-600 block mb-1">Movimiento</label>
+                <select
+                  value={flowDirection}
+                  onChange={(e) => setFlowDirection(e.target.value as SecretariaFlowDirection)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                >
+                  <option value="ENTRADA">Entrada (Recibido)</option>
+                  <option value="SALIDA">Salida (Enviado)</option>
+                </select>
+              </div>
+              <div>
+                <label className="font-bold text-slate-600 block mb-1">N° Registro</label>
+                <input
+                  type="number"
+                  min={1}
+                  value={correlativeNumber}
+                  onChange={(e) => setCorrelativeNumber(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-600 block mb-1">Fecha</label>
+                <input
+                  type="date"
+                  value={receivedDate}
+                  onChange={(e) => setReceivedDate(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                />
+              </div>
+              <div>
+                <label className="font-bold text-slate-600 block mb-1">Hora</label>
+                <input
+                  type="time"
+                  value={receivedTime}
+                  onChange={(e) => setReceivedTime(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="p-5 sm:p-6 space-y-5">
+            {/* PASO 1: SUBIR ARCHIVO Y ELEGIR QUÉ ES */}
+            <section className="space-y-3">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={`w-6 h-6 rounded-full text-xs font-black flex items-center justify-center shrink-0 ${
+                    step1Done
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-[#002f6c] text-white'
+                  }`}
+                >
+                  {step1Done ? <Check className="w-3.5 h-3.5" /> : '1'}
+                </span>
+                <h3 className="text-sm font-black text-[#001e47]">
+                  Sube el archivo y elige qué documento es
+                </h3>
+              </div>
+
+              <input
+                ref={formFileInputRef}
+                type="file"
+                multiple
+                accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,image/*"
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) void handleFormFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+
+              {/* Caja de subida visible arriba del todo */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDraggingForm(true);
+                }}
+                onDragLeave={() => setIsDraggingForm(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingForm(false);
+                  if (e.dataTransfer.files?.length) void handleFormFiles(e.dataTransfer.files);
+                }}
+                onClick={() => formFileInputRef.current?.click()}
+                className={`border-2 border-dashed rounded-2xl px-4 py-4 flex flex-col sm:flex-row items-center justify-between gap-3 transition cursor-pointer ${
+                  isDraggingForm
+                    ? 'border-[#002f6c] bg-blue-50'
+                    : 'border-blue-300 bg-blue-50/40 hover:bg-blue-50 hover:border-[#002f6c]'
+                }`}
+              >
+                <div className="flex items-center gap-3 text-center sm:text-left">
+                  <div className="bg-[#002f6c] text-amber-300 p-2.5 rounded-xl shrink-0">
+                    {uploadingFiles ? (
+                      <RefreshCw className="w-5 h-5 animate-spin" />
+                    ) : (
+                      <Upload className="w-5 h-5" />
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-xs font-black text-[#001e47]">
+                      {uploadingFiles
+                        ? 'Subiendo archivo...'
+                        : 'Haz clic aquí o suelta el archivo (PDF, foto, Word o Excel)'}
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Opcional: si aún no lo escaneaste, puedes subirlo después
+                    </p>
+                  </div>
+                </div>
+                <span className="bg-white text-[#002f6c] border border-blue-200 px-3 py-1.5 rounded-xl text-xs font-extrabold shrink-0">
+                  Elegir archivo
+                </span>
+              </div>
+
+              {attachments.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-950 px-3 py-1.5 rounded-xl text-xs"
+                    >
+                      <Paperclip className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                      <span className="font-bold max-w-[180px] truncate">{att.name}</span>
+                      <span className="text-[10px] text-emerald-700">
+                        ({formatFileSize(att.sizeBytes)})
+                      </span>
+                      <a
+                        href={att.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[#002f6c] hover:underline font-bold"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        Ver
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                        }
+                        className="text-red-600 hover:text-red-800 cursor-pointer"
+                        title="Quitar archivo"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* 4 Botones claros de tipo */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+                {SECRETARIA_PRIMARY_DOC_TYPES.map((type) => (
+                  <button
+                    key={type}
+                    type="button"
+                    onClick={() => {
+                      setDocType(type);
+                      setShowOtherTypePicker(false);
+                    }}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-black border-2 transition cursor-pointer ${
+                      docType === type && !showOtherTypePicker
+                        ? 'bg-[#002f6c] text-white border-amber-400 shadow-sm'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-300'
+                    }`}
+                  >
+                    {formatFriendlyLabel(type)}
+                  </button>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowOtherTypePicker(true);
+                    if ((SECRETARIA_PRIMARY_DOC_TYPES as readonly string[]).includes(docType)) {
+                      setDocType('MEMORÁNDUM');
+                    }
+                  }}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-black border-2 transition cursor-pointer ${
+                    showOtherTypePicker
+                      ? 'bg-[#002f6c] text-white border-amber-400 shadow-sm'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-300'
+                  }`}
+                >
+                  Otro...
+                </button>
+              </div>
+
+              {showOtherTypePicker && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[...SECRETARIA_EXTRA_DOC_TYPES, 'OTRO'].map((extra) => (
+                      <button
+                        key={extra}
+                        type="button"
+                        onClick={() => setDocType(extra)}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold border cursor-pointer ${
+                          docType === extra
+                            ? 'bg-[#002f6c] text-white border-amber-400'
+                            : 'bg-white text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {formatFriendlyLabel(extra)}
+                      </button>
+                    ))}
+                  </div>
+                  {docType === 'OTRO' && (
+                    <input
+                      type="text"
+                      required
+                      value={customDocType}
+                      onChange={(e) => setCustomDocType(e.target.value)}
+                      placeholder="Escribe qué tipo de documento es..."
+                      className="w-full px-3 py-2 rounded-lg border border-amber-400 text-xs font-semibold bg-white"
+                    />
+                  )}
+                </div>
+              )}
+            </section>
+
+            {/* PASO 2: DE QUIÉN VIENE -> A QUÉ ÁREA VA */}
+            <section className="space-y-3 pt-4 border-t border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={`w-6 h-6 rounded-full text-xs font-black flex items-center justify-center shrink-0 ${
+                    step2Done ? 'bg-emerald-600 text-white' : 'bg-[#002f6c] text-white'
+                  }`}
+                >
+                  {step2Done ? <Check className="w-3.5 h-3.5" /> : '2'}
+                </span>
+                <h3 className="text-sm font-black text-[#001e47]">
+                  ¿De quién viene y a qué área va?
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-3 items-start">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-slate-600 block">De quién viene:</label>
+                  <select
+                    value={senderUnit}
+                    onChange={(e) => setSenderUnit(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:outline-none focus:ring-2 focus:ring-[#002f6c]"
+                  >
+                    {SECRETARIA_SENDER_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                    <option value="OTRO">Otra procedencia (escribir)...</option>
+                  </select>
+                  {senderUnit === 'OTRO' && (
+                    <input
+                      type="text"
+                      required
+                      value={customSenderUnit}
+                      onChange={(e) => setCustomSenderUnit(e.target.value)}
+                      placeholder="Escribe de dónde viene..."
+                      className="w-full px-3 py-2 rounded-xl border border-amber-400 text-xs font-semibold"
+                    />
+                  )}
+                </div>
+
+                <div className="hidden sm:flex items-center justify-center pt-7 text-amber-500">
+                  <ArrowRight className="w-5 h-5" />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-bold text-[#002f6c] block">A qué área va:</label>
+                  <select
+                    value={targetArea}
+                    onChange={(e) => setTargetArea(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border-2 border-blue-200 text-xs font-bold bg-blue-50/30 text-[#001e47] focus:outline-none focus:border-[#002f6c]"
+                  >
+                    {SECRETARIA_AREA_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                    <option value="OTRO">Otra área (escribir)...</option>
+                  </select>
+                  {targetArea === 'OTRO' && (
+                    <input
+                      type="text"
+                      required
+                      value={customTargetArea}
+                      onChange={(e) => setCustomTargetArea(e.target.value)}
+                      placeholder="Escribe el área destino..."
+                      className="w-full px-3 py-2 rounded-xl border border-amber-400 text-xs font-semibold"
+                    />
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* PASO 3: ¿DE QUÉ TRATA? + OPCIONALES PLEGABLES */}
+            <section className="space-y-3 pt-4 border-t border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={`w-6 h-6 rounded-full text-xs font-black flex items-center justify-center shrink-0 ${
+                    step3Done ? 'bg-emerald-600 text-white' : 'bg-[#002f6c] text-white'
+                  }`}
+                >
+                  {step3Done ? <Check className="w-3.5 h-3.5" /> : '3'}
+                </span>
+                <h3 className="text-sm font-black text-[#001e47]">¿De qué trata? (Asunto)</h3>
+              </div>
+
+              <input
+                type="text"
+                required
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder="Ej. Solicitud de mantenimiento en subestación..."
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#002f6c]"
+              />
+
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowOptionalDetails((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-[#004b93] hover:text-[#001e47] cursor-pointer"
+                >
+                  {showOptionalDetails ? (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {showOptionalDetails
+                      ? 'Ocultar datos opcionales'
+                      : '+ Agregar N° CITE, remitente, fojas u observación (opcional)'}
+                  </span>
+                </button>
+
+                {showOptionalDetails && (
+                  <div className="mt-3 bg-slate-50 border border-slate-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="font-bold text-slate-700">N° CITE / Código</label>
+                        <button
+                          type="button"
+                          onClick={() => setCiteNumber('S/N')}
+                          className="text-[10px] font-bold text-[#002f6c] hover:underline cursor-pointer"
+                        >
+                          Poner S/N
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={citeNumber}
+                        onChange={(e) => setCiteNumber(e.target.value)}
+                        placeholder="Ej. GG-045/2026"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="font-bold text-slate-700 block mb-1">Prioridad</label>
+                        <select
+                          value={priority}
+                          onChange={(e) => setPriority(e.target.value as SecretariaPriority)}
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                        >
+                          {SECRETARIA_PRIORITY_OPTIONS.map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="font-bold text-slate-700 block mb-1">Fojas</label>
+                        <input
+                          type="text"
+                          value={folios}
+                          onChange={(e) => setFolios(e.target.value)}
+                          placeholder="1"
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="font-bold text-slate-700 block mb-1">
+                        Nombre de quien remite
+                      </label>
+                      <input
+                        type="text"
+                        value={senderName}
+                        onChange={(e) => setSenderName(e.target.value)}
+                        placeholder="Opcional"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="font-bold text-slate-700 block mb-1">Estado inicial</label>
+                      <select
+                        value={status}
+                        onChange={(e) => setStatus(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                      >
+                        {SECRETARIA_STATUS_OPTIONS.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="font-bold text-slate-700 block mb-1">
+                        Observación / Proveído
+                      </label>
+                      <input
+                        type="text"
+                        value={observations}
+                        onChange={(e) => setObservations(e.target.value)}
+                        placeholder="Nota breve o instrucción..."
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* PASO 4: GUARDAR */}
+            <section className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-slate-600">
+                <span className="w-6 h-6 rounded-full bg-[#002f6c] text-white text-xs font-black flex items-center justify-center shrink-0">
+                  4
+                </span>
+                <span className="font-semibold">
+                  <strong className="text-[#001e47]">{resolvedTypePreview}</strong> ·{' '}
+                  {resolvedSenderPreview} ➔{' '}
+                  <strong className="text-[#002f6c]">{resolvedAreaPreview}</strong>
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+                {documents.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('files')}
+                    className="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={isSubmitting || uploadingFiles}
+                  className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-gradient-to-r from-[#001e47] via-[#002f6c] to-[#004b93] hover:from-[#002f6c] hover:to-[#003876] disabled:opacity-50 text-white px-6 py-3 rounded-xl text-xs font-black shadow-lg border border-amber-400/60 transition cursor-pointer"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin text-amber-300" />
+                      <span>Guardando...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="w-4 h-4 text-amber-300" />
+                      <span>{editingId ? 'Guardar Cambios' : 'Guardar Documento'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </section>
+          </div>
+        </form>
+      )}
+
+      {/* =================================================================== */}
+      {/* VISTA 2: MIS ARCHIVOS (TABLA LIMPIA + FILTROS EN UNA SOLA BARRA)    */}
+      {/* =================================================================== */}
+      {viewMode === 'files' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm space-y-3">
+            {/* Pastillas rápidas */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'TODOS', label: `Todos (${counts.all})` },
+                    { id: 'NOTA', label: `Notas (${counts.nota})` },
+                    { id: 'CARTA', label: `Cartas (${counts.carta})` },
+                    { id: 'INFORME', label: `Informes (${counts.informe})` },
+                    { id: 'SIN_ARCHIVO', label: `Sin archivo (${counts.noFile})` },
+                  ] as { id: QuickPill; label: string }[]
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setQuickPill(pill.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer border ${
+                      quickPill === pill.id
+                        ? 'bg-[#002f6c] text-white border-amber-400'
+                        : pill.id === 'SIN_ARCHIVO' && counts.noFile > 0
+                        ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void handleOpenNew()}
+                className="flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-3.5 py-2 rounded-xl text-xs font-black border border-amber-400/50 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-amber-300" />
+                <span>Nuevo</span>
+              </button>
+            </div>
+
+            {/* 1 selector de área + 1 buscador */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <div className="sm:col-span-4">
+                <select
+                  value={filterArea}
+                  onChange={(e) => setFilterArea(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:outline-none focus:ring-2 focus:ring-[#002f6c]"
+                >
+                  <option value="TODOS">Todas las áreas</option>
+                  {uniqueAreas.map((a) => (
+                    <option key={a} value={a}>
+                      {formatFriendlyLabel(a)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="sm:col-span-8 relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Buscar por asunto, CITE o nombre de archivo..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#002f6c]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            {loading ? (
+              <div className="p-10 text-center text-slate-500 flex flex-col items-center gap-2">
+                <RefreshCw className="w-6 h-6 animate-spin text-[#002f6c]" />
+                <p className="text-xs font-bold">Cargando archivos...</p>
+              </div>
+            ) : filteredDocuments.length === 0 ? (
+              <div className="p-10 text-center space-y-3">
+                <FolderOpen className="w-10 h-10 text-slate-300 mx-auto" />
+                <p className="text-xs font-bold text-slate-600">
+                  No hay documentos para mostrar.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenNew()}
+                  className="inline-flex items-center gap-1.5 bg-[#002f6c] text-white px-4 py-2 rounded-xl text-xs font-black cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-amber-300" />
+                  <span>Registrar Documento</span>
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#001e47] text-white text-[11px] font-bold border-b-2 border-amber-400">
+                      <th className="p-3 w-24">N° / Fecha</th>
+                      <th className="p-3 w-28">Tipo</th>
+                      <th className="p-3 min-w-[260px]">Asunto y Ruta</th>
+                      <th className="p-3 w-52">Archivo</th>
+                      <th className="p-3 w-44 text-right">Estado y Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {filteredDocuments.map((doc) => (
+                      <tr key={doc.id} className="hover:bg-blue-50/30 transition align-middle">
+                        <td className="p-3 whitespace-nowrap">
+                          <span className="font-mono font-black text-[#002f6c] text-xs">
+                            #{doc.correlative_number}
+                          </span>
+                          <p className="text-[11px] text-slate-500 font-mono mt-0.5">
+                            {doc.received_date}
+                          </p>
+                        </td>
+
+                        <td className="p-3">
+                          <span
+                            className={`inline-block px-2.5 py-0.5 rounded-md text-[11px] font-bold border ${getDocTypeBadge(
+                              doc.doc_type
+                            )}`}
+                          >
+                            {formatFriendlyLabel(doc.doc_type)}
+                          </span>
+                          {doc.cite_number && doc.cite_number !== 'S/N' && (
+                            <p className="font-mono text-[10px] text-slate-500 mt-1">
+                              {doc.cite_number}
+                            </p>
+                          )}
+                        </td>
+
+                        <td className="p-3 space-y-1">
+                          <p className="font-bold text-slate-900 leading-snug">
+                            {formatFriendlyLabel(doc.subject)}
+                          </p>
+                          <p className="text-[11px] text-slate-600">
+                            De: <span className="font-semibold">{formatFriendlyLabel(doc.sender_unit)}</span>{' '}
+                            <span className="text-amber-600 font-bold">➔</span> Para:{' '}
+                            <span className="font-bold text-[#002f6c]">
+                              {formatFriendlyLabel(doc.target_area)}
+                            </span>
+                          </p>
+                        </td>
+
+                        <td className="p-3">
+                          {doc.attachments.length > 0 ? (
+                            <div className="space-y-1.5">
+                              {doc.attachments.map((att) => (
+                                <div key={att.id} className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewFile({ attachment: att, doc })}
+                                    className="flex-1 flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold min-w-0 cursor-pointer"
+                                    title={att.name}
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                    <span className="truncate">Ver archivo</span>
+                                  </button>
+                                  <a
+                                    href={att.url}
+                                    download={att.name}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700"
+                                    title={`Descargar ${att.name}`}
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                  </a>
+                                </div>
+                              ))}
+                              <button
+                                type="button"
+                                disabled={attachingDocId === doc.id}
+                                onClick={() => {
+                                  rowUploadTargetRef.current = doc;
+                                  rowFileInputRef.current?.click();
+                                }}
+                                className="text-[10px] font-bold text-[#004b93] hover:underline cursor-pointer"
+                              >
+                                {attachingDocId === doc.id ? 'Subiendo...' : '+ Agregar otro archivo'}
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={attachingDocId === doc.id}
+                              onClick={() => {
+                                rowUploadTargetRef.current = doc;
+                                rowFileInputRef.current?.click();
+                              }}
+                              className="flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
+                            >
+                              {attachingDocId === doc.id ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5" />
+                              )}
+                              <span>{attachingDocId === doc.id ? 'Subiendo...' : 'Subir archivo'}</span>
+                            </button>
+                          )}
+                        </td>
+
+                        <td className="p-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <select
+                              value={doc.status}
+                              onChange={(e) => void handleQuickStatusChange(doc, e.target.value)}
+                              className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${getStatusBadge(
+                                doc.status
+                              )}`}
+                            >
+                              {SECRETARIA_STATUS_OPTIONS.map((st) => (
+                                <option key={st} value={st} className="bg-white text-slate-900">
+                                  {st}
+                                </option>
+                              ))}
+                            </select>
+
+                            <button
+                              type="button"
+                              onClick={() => openSlipPrint(doc)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-100 text-[#002f6c] cursor-pointer"
+                              title="Imprimir boleta"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEdit(doc)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-amber-800 cursor-pointer"
+                              title="Editar"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteDoc(doc)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-red-700 cursor-pointer"
+                              title="Eliminar"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* VISTA 3: IMPRESIÓN OFICIAL (LIBRO GENERAL O BOLETA INDIVIDUAL)      */}
+      {/* =================================================================== */}
+      {viewMode === 'print' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap justify-between items-center gap-3 bg-blue-50 border border-blue-200 p-4 rounded-2xl shadow-sm print:hidden">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setViewMode('files')}
+                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-xl text-xs font-black cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Volver a Mis Archivos</span>
+              </button>
+
+              <div className="flex items-center bg-white rounded-xl border border-blue-200 p-1">
+                <button
+                  type="button"
+                  onClick={() => setPrintMode('book')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    printMode === 'book' ? 'bg-[#002f6c] text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Libro General ({filteredDocuments.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={!printSlipDoc && documents.length === 0}
+                  onClick={() => {
+                    if (!printSlipDoc && documents.length > 0) setPrintSlipDoc(documents[0]);
+                    setPrintMode('slip');
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    printMode === 'slip' ? 'bg-[#002f6c] text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Boleta Individual
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowPrintSettings(!showPrintSettings)}
+                className="flex items-center gap-1.5 bg-white border border-blue-300 hover:bg-blue-100 text-[#002f6c] px-3 py-2 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                <Settings2 className="w-4 h-4" />
+                <span>Encabezados</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="flex items-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white px-5 py-2.5 rounded-xl text-xs font-black shadow-lg border border-amber-400/60 cursor-pointer"
+            >
+              <Printer className="w-4 h-4 text-amber-300" />
+              <span>Imprimir Ahora</span>
+            </button>
+          </div>
+
+          {showPrintSettings && (
+            <div className="bg-white p-5 rounded-2xl border border-blue-200 shadow-sm space-y-4 print:hidden">
+              <h4 className="text-xs font-black uppercase text-[#002f6c] flex items-center gap-2">
+                <Sliders className="w-4 h-4" />
+                Personalizar Textos de Impresión
+              </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Título:</label>
+                  <input
+                    type="text"
+                    value={printTitle}
+                    onChange={(e) => setPrintTitle(e.target.value)}
+                    className="w-full border rounded-lg p-2 font-bold uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Subtítulo:</label>
+                  <input
+                    type="text"
+                    value={printSubtitle}
+                    onChange={(e) => setPrintSubtitle(e.target.value)}
+                    className="w-full border rounded-lg p-2 font-bold uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Firma Izquierda:</label>
+                  <input
+                    type="text"
+                    value={printSignLeft}
+                    onChange={(e) => setPrintSignLeft(e.target.value)}
+                    className="w-full border rounded-lg p-2 font-bold uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 block mb-1">Firma Derecha:</label>
+                  <input
+                    type="text"
+                    value={printSignRight}
+                    onChange={(e) => setPrintSignRight(e.target.value)}
+                    className="w-full border rounded-lg p-2 font-bold uppercase"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="print-area bg-white text-slate-900 p-6 sm:p-8 rounded-2xl border border-slate-300 shadow-xl max-w-5xl mx-auto print:shadow-none print:border-none print:w-full print:p-0 font-sans">
+            <div className="flex justify-between items-start border-b-2 border-[#001e47] pb-4 mb-5">
+              <div className="flex items-center gap-4">
+                <img src="/logo-ende.png" alt="ENDE DEORURO" className="h-12 w-auto object-contain" />
+                <div>
+                  <h2 className="text-base sm:text-lg font-black uppercase text-[#001e47] tracking-tight">
+                    {printTitle}
+                  </h2>
+                  <p className="text-xs font-extrabold text-[#004b93] uppercase tracking-wide">
+                    {printMode === 'book'
+                      ? printSubtitle
+                      : 'HOJA DE RUTA Y CARGO DE DERIVACIÓN DE DOCUMENTO'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="text-right">
+                <span className="inline-block bg-[#002f6c] text-white font-mono font-bold text-xs px-3 py-1.5 rounded uppercase border border-amber-400">
+                  {printMode === 'book'
+                    ? 'LIBRO CORRELATIVO'
+                    : `REGISTRO #${printSlipDoc?.correlative_number || '-'}`}
+                </span>
+                <p className="text-[10px] text-slate-500 font-bold mt-1 font-mono">
+                  EMISIÓN:{' '}
+                  {new Date().toLocaleDateString('es-BO', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    year: 'numeric',
+                  })}
+                </p>
+              </div>
+            </div>
+
+            {printMode === 'book' ? (
+              <div className="overflow-x-auto mb-8">
+                <table className="w-full border-collapse text-[11px]">
+                  <thead>
+                    <tr className="bg-[#001e47] text-white font-black uppercase text-left">
+                      <th className="p-2 text-center w-12 border border-slate-900">NRO</th>
+                      <th className="p-2 text-center w-24 border border-slate-900">FECHA</th>
+                      <th className="p-2 w-28 border border-slate-900">TIPO / CITE</th>
+                      <th className="p-2 w-40 border border-slate-900">PROCEDENCIA</th>
+                      <th className="p-2 w-40 border border-slate-900">ÁREA DESTINO</th>
+                      <th className="p-2 border border-slate-900">REFERENCIA / ASUNTO</th>
+                      <th className="p-2 w-36 border border-slate-900 text-center">FIRMA / SELLO</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-300 border border-slate-300 font-semibold">
+                    {filteredDocuments.map((d) => (
+                      <tr key={d.id}>
+                        <td className="p-2 text-center font-mono font-black border-r border-slate-300">
+                          {d.correlative_number}
+                        </td>
+                        <td className="p-2 text-center font-mono border-r border-slate-300">
+                          <div>{d.received_date}</div>
+                          <div className="text-[9px] text-slate-500">{d.received_time}</div>
+                        </td>
+                        <td className="p-2 border-r border-slate-300">
+                          <div className="font-black">{d.doc_type}</div>
+                          <div className="font-mono text-[10px]">{d.cite_number}</div>
+                        </td>
+                        <td className="p-2 uppercase text-[10px] border-r border-slate-300">
+                          {d.sender_unit}
+                        </td>
+                        <td className="p-2 uppercase text-[10px] font-black border-r border-slate-300">
+                          {d.target_area}
+                        </td>
+                        <td className="p-2 uppercase text-[10px] border-r border-slate-300">
+                          {d.subject}
+                        </td>
+                        <td className="p-4 border-r border-slate-300 min-h-[3rem]">&nbsp;</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              printSlipDoc && (
+                <div className="space-y-5 mb-10 text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border border-slate-300 rounded-xl p-4 bg-slate-50">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        N° Registro
+                      </span>
+                      <span className="font-mono font-black text-base text-[#002f6c]">
+                        #{printSlipDoc.correlative_number}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        Fecha y Hora
+                      </span>
+                      <span className="font-mono font-bold">
+                        {printSlipDoc.received_date} · {printSlipDoc.received_time}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        Tipo / CITE
+                      </span>
+                      <span className="font-black">
+                        {printSlipDoc.doc_type} · {printSlipDoc.cite_number}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        Fojas / Prioridad
+                      </span>
+                      <span className="font-bold">
+                        {printSlipDoc.folios} · {printSlipDoc.priority}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="border border-slate-300 rounded-xl p-4">
+                      <span className="text-[10px] uppercase font-black text-slate-500 block">
+                        Procedencia / Remitente:
+                      </span>
+                      <p className="font-black text-sm mt-1">{printSlipDoc.sender_unit}</p>
+                      {printSlipDoc.sender_name && (
+                        <p className="text-slate-600 mt-0.5">{printSlipDoc.sender_name}</p>
+                      )}
+                    </div>
+                    <div className="border-2 border-[#002f6c] rounded-xl p-4 bg-blue-50/30">
+                      <span className="text-[10px] uppercase font-black text-[#002f6c] block">
+                        Derivado al Área:
+                      </span>
+                      <p className="font-black text-sm text-[#001e47] mt-1">
+                        {printSlipDoc.target_area}
+                      </p>
+                      {printSlipDoc.target_person && (
+                        <p className="text-slate-600 mt-0.5">{printSlipDoc.target_person}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="border border-slate-300 rounded-xl p-4">
+                    <span className="text-[10px] uppercase font-black text-slate-500 block">
+                      Referencia / Asunto:
+                    </span>
+                    <p className="font-black text-sm mt-1 uppercase">{printSlipDoc.subject}</p>
+                  </div>
+
+                  <div className="border border-slate-300 rounded-xl p-4 min-h-[110px]">
+                    <span className="text-[10px] uppercase font-black text-slate-500 block">
+                      Proveído / Instrucción / Sello de Recepción:
+                    </span>
+                    <p className="text-slate-700 mt-2">{printSlipDoc.observations || ''}</p>
+                  </div>
+                </div>
+              )
+            )}
+
+            <div className="grid grid-cols-2 gap-12 pt-10 text-center text-xs sm:text-sm">
+              <div>
+                <div className="border-b-2 border-slate-400 w-3/4 mx-auto mb-2"></div>
+                <p className="font-black text-slate-900 uppercase">{printSignLeft}</p>
+                <p className="text-xs text-slate-600 font-bold uppercase">ENDE DEORURO S.A.</p>
+              </div>
+              <div>
+                <div className="border-b-2 border-slate-400 w-3/4 mx-auto mb-2"></div>
+                <p className="font-black text-slate-900 uppercase">{printSignRight}</p>
+                <p className="text-xs text-slate-600 font-bold uppercase">ENDE DEORURO S.A.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL DISCRETO NUBE / DEMO (SIN ENSUCIAR LA PANTALLA PRINCIPAL)     */}
+      {/* =================================================================== */}
+      {showCloudModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-md w-full overflow-hidden">
+            <div className="bg-[#001e47] text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-amber-400">
+              <div className="flex items-center gap-2">
+                <Database className="w-4 h-4 text-amber-300" />
+                <h3 className="text-xs font-black uppercase">Conexión con la Nube y Ejemplos</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCloudModal(false)}
+                className="p-1 rounded-lg hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs text-slate-700">
+              <p>
+                {!dbReady
+                  ? 'Los archivos que subas ya se guardan en la nube, y los registros están respaldados en esta computadora hasta activar la tabla compartida en Supabase.'
+                  : `Hay ${localPendingCount} registro(s) guardados localmente listos para subir a Supabase.`}
+              </p>
+
+              <div className="space-y-2">
+                {!dbReady && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleLoadDemoExamples}
+                      className="w-full flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 text-[#002f6c] py-2.5 px-4 rounded-xl font-black cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4 text-amber-600" />
+                      <span>Cargar 3 ejemplos de demostración</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopySql}
+                      className="w-full flex items-center justify-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white py-2.5 px-4 rounded-xl font-black cursor-pointer"
+                    >
+                      <Copy className="w-4 h-4 text-amber-300" />
+                      <span>Copiar SQL de activación para Supabase</span>
+                    </button>
+                  </>
+                )}
+
+                {dbReady && localPendingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSyncLocalToSupabase()}
+                    disabled={syncing}
+                    className="w-full flex items-center justify-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white py-2.5 px-4 rounded-xl font-black cursor-pointer"
+                  >
+                    <RefreshCw className={`w-4 h-4 text-amber-300 ${syncing ? 'animate-spin' : ''}`} />
+                    <span>{syncing ? 'Sincronizando...' : 'Subir registros locales a Supabase'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL VISOR DE ARCHIVOS                                             */}
+      {/* =================================================================== */}
+      {previewFile && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
+            <div className="bg-[#001e47] text-white px-5 py-3.5 flex items-center justify-between gap-3 border-b-2 border-amber-400">
+              <div className="min-w-0">
+                <p className="text-xs font-black truncate">{previewFile.attachment.name}</p>
+                <p className="text-[11px] text-blue-200 truncate">
+                  #{previewFile.doc.correlative_number} · {formatFriendlyLabel(previewFile.doc.doc_type)} ·{' '}
+                  {formatFriendlyLabel(previewFile.doc.target_area)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={previewFile.attachment.url}
+                  download={previewFile.attachment.name}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center gap-1.5 bg-amber-400 hover:bg-amber-300 text-[#001e47] px-3 py-1.5 rounded-xl text-xs font-black"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Descargar</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewFile(null)}
+                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 bg-slate-100 overflow-auto p-4 flex items-center justify-center min-h-[420px]">
+              {(() => {
+                const kind = getFileKind(
+                  previewFile.attachment.mimeType,
+                  previewFile.attachment.name
+                );
+                if (kind === 'pdf') {
+                  return (
+                    <iframe
+                      src={previewFile.attachment.url}
+                      title={previewFile.attachment.name}
+                      className="w-full h-[72vh] rounded-xl border border-slate-300 bg-white"
+                    />
+                  );
+                }
+                if (kind === 'image') {
+                  return (
+                    <img
+                      src={previewFile.attachment.url}
+                      alt={previewFile.attachment.name}
+                      className="max-w-full max-h-[72vh] object-contain rounded-xl shadow-md bg-white"
+                    />
+                  );
+                }
+                return (
+                  <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center max-w-md space-y-3 shadow-sm">
+                    <FileIcon className="w-12 h-12 text-[#002f6c] mx-auto" />
+                    <h4 className="text-sm font-black text-slate-900">
+                      {previewFile.attachment.name}
+                    </h4>
+                    <p className="text-xs text-slate-600">
+                      Archivo ({formatFileSize(previewFile.attachment.sizeBytes)}). Haz clic en
+                      Descargar para abrirlo.
+                    </p>
+                    <a
+                      href={previewFile.attachment.url}
+                      download={previewFile.attachment.name}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 bg-[#002f6c] text-white px-5 py-2.5 rounded-xl text-xs font-black"
+                    >
+                      <Download className="w-4 h-4 text-amber-300" />
+                      <span>Descargar Archivo</span>
+                    </a>
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
