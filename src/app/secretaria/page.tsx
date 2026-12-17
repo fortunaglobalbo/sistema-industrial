@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { Lock, LogOut, ArrowRight, FolderOpen, ArrowLeft } from 'lucide-react';
 import ModuloSecretaria from '@/components/ModuloSecretaria';
+import { TAHOMA_FONT_FAMILY } from '@/lib/secretariaTypes';
 
 const VALID_SECRETARIA_PINS = new Set(['2026', '7526197', '1010', '1212', '1346']);
 const AUTH_STORAGE_KEY = 'auth_token_secretaria';
@@ -46,7 +47,10 @@ export default function SecretariaPage() {
 
   if (isAuthenticated === null) {
     return (
-      <div className="min-h-screen bg-[#001e47] flex items-center justify-center">
+      <div
+        className="min-h-screen bg-[#001e47] flex items-center justify-center"
+        style={{ fontFamily: TAHOMA_FONT_FAMILY }}
+      >
         <div className="animate-spin rounded-full h-12 w-12 border-4 border-amber-400 border-t-transparent" />
       </div>
     );
@@ -55,8 +59,11 @@ export default function SecretariaPage() {
   if (!isAuthenticated) {
     return (
       <div
-        className="min-h-screen relative flex flex-col justify-center items-center p-4 sm:p-6 text-slate-100 font-sans bg-cover bg-center bg-no-repeat"
-        style={{ backgroundImage: 'url(/banner_subestacion.png)' }}
+        className="min-h-screen relative flex flex-col justify-center items-center p-4 sm:p-6 text-slate-100 bg-cover bg-center bg-no-repeat"
+        style={{
+          backgroundImage: 'url(/banner_subestacion.png)',
+          fontFamily: TAHOMA_FONT_FAMILY,
+        }}
       >
         <div className="absolute inset-0 bg-gradient-to-tr from-[#001e47]/95 via-[#002f6c]/90 to-slate-950/95 backdrop-blur-[2px]" />
 
@@ -71,13 +78,13 @@ export default function SecretariaPage() {
             </div>
 
             <div>
-              <span className="text-[10px] font-black uppercase tracking-widest text-amber-300 bg-amber-400/20 px-2.5 py-0.5 rounded-full border border-amber-400/40 font-mono inline-block">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 bg-amber-400/20 px-2.5 py-0.5 rounded-full border border-amber-400/40 inline-block">
                 ENDE DEORURO · SECRETARÍA Y ARCHIVO DIGITAL
               </span>
-              <h1 className="text-xl sm:text-2xl font-black text-white mt-1.5">
+              <h1 className="text-xl sm:text-2xl font-bold text-white mt-1.5">
                 Correspondencia y Archivos
               </h1>
-              <p className="text-xs text-slate-300 font-medium mt-1">
+              <p className="text-xs text-slate-300 mt-1">
                 Ingrese su clave para registrar y consultar archivos
               </p>
             </div>
@@ -85,7 +92,7 @@ export default function SecretariaPage() {
 
           <form onSubmit={handleLoginSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label className="block text-xs font-black uppercase text-slate-300">
+              <label className="block text-xs font-bold uppercase text-slate-300">
                 Clave de Acceso (PIN):
               </label>
               <div className="relative">
@@ -101,7 +108,7 @@ export default function SecretariaPage() {
                     setPinInput(e.target.value);
                     setLoginError('');
                   }}
-                  className="w-full bg-slate-950/80 border-2 border-slate-700 focus:border-amber-400 rounded-2xl pl-12 pr-4 py-3.5 text-center text-lg font-black tracking-widest text-white focus:outline-none transition shadow-inner placeholder:text-slate-500"
+                  className="w-full bg-slate-950/80 border-2 border-slate-700 focus:border-amber-400 rounded-2xl pl-12 pr-4 py-3.5 text-center text-lg font-bold tracking-widest text-white focus:outline-none transition shadow-inner placeholder:text-slate-500"
                 />
               </div>
             </div>
@@ -114,7 +121,7 @@ export default function SecretariaPage() {
 
             <button
               type="submit"
-              className="w-full bg-gradient-to-r from-[#003876] to-[#002f6c] hover:from-[#004b93] hover:to-[#003876] text-white font-black py-3.5 px-6 rounded-2xl transition shadow-lg shadow-blue-950/40 text-sm uppercase tracking-wider flex items-center justify-center gap-2 border border-amber-400/40 cursor-pointer"
+              className="w-full bg-gradient-to-r from-[#003876] to-[#002f6c] hover:from-[#004b93] hover:to-[#003876] text-white font-bold py-3.5 px-6 rounded-2xl transition shadow-lg shadow-blue-950/40 text-sm uppercase tracking-wider flex items-center justify-center gap-2 border border-amber-400/40 cursor-pointer"
             >
               <span>Ingresar a Secretaría</span>
               <ArrowRight className="w-4 h-4 text-amber-300" />
@@ -139,7 +146,10 @@ export default function SecretariaPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-100 text-slate-900 font-sans pb-12">
+    <div
+      className="min-h-screen bg-slate-100 text-slate-900 pb-12"
+      style={{ fontFamily: TAHOMA_FONT_FAMILY }}
+    >
       {/* Header Institucional ENDE DEORURO */}
       <header className="relative bg-slate-950 text-white shadow-xl sticky top-0 z-30 border-b-2 border-amber-400/70 overflow-hidden print:hidden">
         <div
@@ -159,11 +169,11 @@ export default function SecretariaPage() {
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-sm sm:text-base font-black tracking-tight text-white flex items-center gap-1.5">
+                <h1 className="text-sm sm:text-base font-bold tracking-tight text-white flex items-center gap-1.5">
                   <FolderOpen className="w-4 h-4 text-amber-300" />
                   <span>Secretaría · Archivos y Correspondencia</span>
                 </h1>
-                <span className="bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[10px] font-black px-2 py-0.5 rounded-full font-mono">
+                <span className="bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[10px] font-bold px-2 py-0.5 rounded-full">
                   ENDE DEORURO
                 </span>
               </div>

@@ -29,6 +29,8 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronUp,
+  Clock,
+  AlertTriangle,
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { supabase } from '@/lib/supabase';
@@ -45,6 +47,7 @@ import {
   SecretariaDocumentInput,
   SecretariaFlowDirection,
   SecretariaPriority,
+  SECRETARIA_AREA_GROUPS,
   SECRETARIA_AREA_OPTIONS,
   SECRETARIA_DOC_TYPES,
   SECRETARIA_EXTRA_DOC_TYPES,
@@ -53,8 +56,10 @@ import {
   SECRETARIA_SENDER_OPTIONS,
   SECRETARIA_SQL_MIGRATION,
   SECRETARIA_STATUS_OPTIONS,
+  TAHOMA_FONT_FAMILY,
   formatFileSize,
   formatFriendlyLabel,
+  getAreaColorTheme,
   getFileKind,
 } from '@/lib/secretariaTypes';
 import { downloadSecretariaExcel } from '@/lib/secretariaExcel';
@@ -75,7 +80,7 @@ const ALLOWED_EXTENSIONS = new Set([
 ]);
 
 type ViewMode = 'register' | 'files' | 'print';
-type QuickPill = 'TODOS' | 'NOTA' | 'CARTA' | 'INFORME' | 'SIN_ARCHIVO';
+type QuickPill = 'TODOS' | 'URGENTES' | 'NOTA' | 'CARTA' | 'INFORME' | 'SIN_ARCHIVO';
 
 interface ModuloSecretariaProps {
   currentUserName?: string;
@@ -95,13 +100,13 @@ function createDemoRecords(): SecretariaDocument[] {
       received_time: '08:45',
       sender_unit: 'GERENCIA GENERAL',
       sender_name: '',
-      target_area: 'SUPERINTENDENCIA TÉCNICA',
+      target_area: 'MANTENIMIENTO URBANO',
       target_person: '',
       subject: 'COORDINACIÓN PARA MANTENIMIENTO PROGRAMADO EN SUBESTACIONES',
       folios: '3',
       priority: 'Urgente',
       status: 'Derivado',
-      observations: 'Ejemplo demostrativo.',
+      observations: 'Atención prioritaria.',
       attachments: [],
       created_by: 'Secretaría',
       created_at: nowIso,
@@ -117,7 +122,7 @@ function createDemoRecords(): SecretariaDocument[] {
       received_time: '09:30',
       sender_unit: 'SEGURIDAD INDUSTRIAL Y SALUD OCUPACIONAL',
       sender_name: '',
-      target_area: 'GERENCIA GENERAL',
+      target_area: 'SUPERINTENDENCIA DE ADMINISTRACIÓN Y FINANZAS',
       target_person: '',
       subject: 'INFORME MENSUAL DE INSPECCIÓN DE EXTINTORES Y EPP',
       folios: '12',
@@ -139,11 +144,11 @@ function createDemoRecords(): SecretariaDocument[] {
       received_time: '10:15',
       sender_unit: 'INSTITUCIÓN EXTERNA / PROVEEDOR / USUARIO',
       sender_name: 'PROVEEDORA ELÉCTRICA S.R.L.',
-      target_area: 'ADQUISICIONES',
+      target_area: 'ODECO',
       target_person: '',
-      subject: 'ENTREGA DE PROFORMA DE MATERIALES DE SEGURIDAD',
+      subject: 'RECLAMO Y SOLICITUD DE VERIFICACIÓN DE MEDIDOR',
       folios: '5',
-      priority: 'Normal',
+      priority: 'Muy Urgente',
       status: 'En Trámite',
       observations: '',
       attachments: [],
@@ -165,11 +170,11 @@ function sanitizeFileName(name: string): string {
 
 function getDocTypeBadge(docType: string): string {
   const upper = docType.toUpperCase();
-  if (upper.includes('NOTA')) return 'bg-blue-100 text-[#002f6c] border-blue-200';
-  if (upper.includes('CARTA')) return 'bg-indigo-100 text-indigo-900 border-indigo-200';
-  if (upper.includes('INFORME')) return 'bg-emerald-100 text-emerald-900 border-emerald-200';
-  if (upper.includes('MEMOR')) return 'bg-amber-100 text-amber-900 border-amber-200';
-  if (upper.includes('CIRCULAR')) return 'bg-sky-100 text-sky-900 border-sky-200';
+  if (upper.includes('NOTA')) return 'bg-slate-100 text-[#002f6c] border-slate-300';
+  if (upper.includes('CARTA')) return 'bg-indigo-50 text-indigo-900 border-indigo-200';
+  if (upper.includes('INFORME')) return 'bg-sky-50 text-sky-900 border-sky-200';
+  if (upper.includes('MEMOR')) return 'bg-amber-50 text-amber-900 border-amber-200';
+  if (upper.includes('CIRCULAR')) return 'bg-teal-50 text-teal-900 border-teal-200';
   return 'bg-slate-100 text-slate-800 border-slate-200';
 }
 
@@ -245,9 +250,10 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
     doc: SecretariaDocument;
   } | null>(null);
 
-  // Impresión (Libro General o Boleta Individual)
-  const [printMode, setPrintMode] = useState<'book' | 'slip'>('book');
+  // Impresión (Hoja de Ruta Oficial o Libro General)
+  const [printMode, setPrintMode] = useState<'slip' | 'book'>('slip');
   const [printSlipDoc, setPrintSlipDoc] = useState<SecretariaDocument | null>(null);
+  const [prefillFirstPass, setPrefillFirstPass] = useState(true);
   const [showPrintSettings, setShowPrintSettings] = useState(false);
   const [printTitle, setPrintTitle] = useState('ENDE DEORURO S.A. · SECRETARÍA GENERAL');
   const [printSubtitle, setPrintSubtitle] = useState(
@@ -488,8 +494,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
         (doc.cite_number && doc.cite_number !== 'S/N') ||
           doc.sender_name ||
           doc.target_person ||
-          doc.observations ||
-          doc.priority !== 'Normal'
+          doc.observations
       )
     );
     setViewMode('register');
@@ -637,8 +642,8 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
         Swal.fire({
           icon: 'success',
           title: 'Documento guardado',
-          text: 'Guardado en respaldo local (la nube se sincronizará cuando se active la tabla).',
-          timer: 2000,
+          text: 'Guardado en respaldo local.',
+          timer: 1800,
           showConfirmButton: false,
         });
         setViewMode('files');
@@ -880,6 +885,8 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
   const counts = useMemo(() => {
     return {
       all: documents.length,
+      urgent: documents.filter((d) => d.priority === 'Urgente' || d.priority === 'Muy Urgente')
+        .length,
       nota: documents.filter((d) => d.doc_type === 'NOTA').length,
       carta: documents.filter((d) => d.doc_type === 'CARTA').length,
       informe: documents.filter((d) => d.doc_type === 'INFORME').length,
@@ -890,6 +897,13 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
   const filteredDocuments = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
     return documents.filter((doc) => {
+      if (
+        quickPill === 'URGENTES' &&
+        doc.priority !== 'Urgente' &&
+        doc.priority !== 'Muy Urgente'
+      ) {
+        return false;
+      }
       if (quickPill === 'NOTA' && doc.doc_type !== 'NOTA') return false;
       if (quickPill === 'CARTA' && doc.doc_type !== 'CARTA') return false;
       if (quickPill === 'INFORME' && doc.doc_type !== 'INFORME') return false;
@@ -902,7 +916,9 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
           doc.doc_type,
           doc.cite_number,
           doc.sender_unit,
+          formatFriendlyLabel(doc.sender_unit),
           doc.target_area,
+          formatFriendlyLabel(doc.target_area),
           doc.subject,
           ...doc.attachments.map((a) => a.name),
         ]
@@ -923,27 +939,25 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
   );
   const step3Done = Boolean(subject.trim());
 
-  const resolvedSenderPreview =
-    senderUnit === 'OTRO'
-      ? formatFriendlyLabel(customSenderUnit || 'Otra procedencia')
-      : formatFriendlyLabel(senderUnit);
-  const resolvedAreaPreview =
-    targetArea === 'OTRO'
-      ? formatFriendlyLabel(customTargetArea || 'Otra área')
-      : formatFriendlyLabel(targetArea);
+  const senderTheme = getAreaColorTheme(
+    senderUnit === 'OTRO' ? customSenderUnit || 'Otra procedencia' : senderUnit
+  );
+  const targetTheme = getAreaColorTheme(
+    targetArea === 'OTRO' ? customTargetArea || 'Otra área' : targetArea
+  );
   const resolvedTypePreview =
     docType === 'OTRO'
       ? formatFriendlyLabel(customDocType || 'Documento')
       : formatFriendlyLabel(docType);
 
-  const openSlipPrint = (doc: SecretariaDocument) => {
+  const openHojaDeRutaPrint = (doc: SecretariaDocument) => {
     setPrintMode('slip');
     setPrintSlipDoc(doc);
     setViewMode('print');
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" style={{ fontFamily: TAHOMA_FONT_FAMILY }}>
       <input
         ref={rowFileInputRef}
         type="file"
@@ -965,7 +979,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
           <button
             type="button"
             onClick={() => void handleOpenNew()}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition cursor-pointer ${
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
               viewMode === 'register'
                 ? 'bg-[#002f6c] text-white shadow-md border border-amber-400/60'
                 : 'bg-blue-50 text-[#002f6c] hover:bg-blue-100 border border-blue-200'
@@ -978,7 +992,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
           <button
             type="button"
             onClick={() => setViewMode('files')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-black transition cursor-pointer ${
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
               viewMode === 'files'
                 ? 'bg-[#002f6c] text-white shadow-md border border-amber-400/60'
                 : 'text-slate-700 hover:bg-slate-100 border border-transparent'
@@ -1011,12 +1025,13 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
           <button
             type="button"
             onClick={() => {
+              if (!printSlipDoc && documents.length > 0) setPrintSlipDoc(documents[0]);
               setPrintMode('book');
               setViewMode('print');
             }}
             disabled={documents.length === 0}
             className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-800 px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 transition cursor-pointer"
-            title="Imprimir libro"
+            title="Imprimir libro o hoja de ruta"
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Imprimir</span>
@@ -1037,7 +1052,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
       </div>
 
       {/* =================================================================== */}
-      {/* VISTA 1: REGISTRAR DOCUMENTO (4 PASOS NUMERADOS, SIN SOBRECARGA)   */}
+      {/* VISTA 1: REGISTRAR DOCUMENTO (4 PASOS NUMERADOS, LETRA TAHOMA)      */}
       {/* =================================================================== */}
       {viewMode === 'register' && (
         <form
@@ -1046,16 +1061,16 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
         >
           {/* Cabecera compacta + Sello Automático */}
           <div className="bg-gradient-to-r from-[#001e47] via-[#002f6c] to-[#003876] px-5 py-3.5 text-white flex flex-wrap items-center justify-between gap-2 border-b-2 border-amber-400">
-            <h2 className="text-sm sm:text-base font-black flex items-center gap-2">
+            <h2 className="text-sm sm:text-base font-bold flex items-center gap-2">
               <FileText className="w-4 h-4 text-amber-300" />
               <span>{editingId ? `Editar Documento #${correlativeNumber}` : 'Nuevo Documento'}</span>
             </h2>
 
             <div className="flex items-center gap-2 bg-white/10 border border-white/20 rounded-xl px-3 py-1 text-[11px] font-semibold">
-              <span className="font-mono font-black text-amber-300">#{correlativeNumber}</span>
+              <span className="font-bold text-amber-300">#{correlativeNumber}</span>
               <span className="text-blue-100">· {receivedDate}</span>
-              <span className="text-blue-100 hidden sm:inline">· {receivedTime}</span>
-              <span className="text-blue-100">
+              <span className="text-blue-100">· {receivedTime}</span>
+              <span className="text-blue-100 hidden sm:inline">
                 · {flowDirection === 'ENTRADA' ? 'Entrada' : 'Salida'}
               </span>
               <button
@@ -1089,7 +1104,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                   min={1}
                   value={correlativeNumber}
                   onChange={(e) => setCorrelativeNumber(e.target.value)}
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
                 />
               </div>
               <div>
@@ -1118,15 +1133,13 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
             <section className="space-y-3">
               <div className="flex items-center gap-2.5">
                 <span
-                  className={`w-6 h-6 rounded-full text-xs font-black flex items-center justify-center shrink-0 ${
-                    step1Done
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-[#002f6c] text-white'
+                  className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
+                    step1Done ? 'bg-emerald-600 text-white' : 'bg-[#002f6c] text-white'
                   }`}
                 >
                   {step1Done ? <Check className="w-3.5 h-3.5" /> : '1'}
                 </span>
-                <h3 className="text-sm font-black text-[#001e47]">
+                <h3 className="text-sm font-bold text-[#001e47]">
                   Sube el archivo y elige qué documento es
                 </h3>
               </div>
@@ -1143,7 +1156,6 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                 }}
               />
 
-              {/* Caja de subida visible arriba del todo */}
               <div
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -1171,7 +1183,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                     )}
                   </div>
                   <div>
-                    <p className="text-xs font-black text-[#001e47]">
+                    <p className="text-xs font-bold text-[#001e47]">
                       {uploadingFiles
                         ? 'Subiendo archivo...'
                         : 'Haz clic aquí o suelta el archivo (PDF, foto, Word o Excel)'}
@@ -1181,7 +1193,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                     </p>
                   </div>
                 </div>
-                <span className="bg-white text-[#002f6c] border border-blue-200 px-3 py-1.5 rounded-xl text-xs font-extrabold shrink-0">
+                <span className="bg-white text-[#002f6c] border border-blue-200 px-3 py-1.5 rounded-xl text-xs font-bold shrink-0">
                   Elegir archivo
                 </span>
               </div>
@@ -1222,7 +1234,6 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                 </div>
               )}
 
-              {/* 4 Botones claros de tipo */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
                 {SECRETARIA_PRIMARY_DOC_TYPES.map((type) => (
                   <button
@@ -1232,7 +1243,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                       setDocType(type);
                       setShowOtherTypePicker(false);
                     }}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-black border-2 transition cursor-pointer ${
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border-2 transition cursor-pointer ${
                       docType === type && !showOtherTypePicker
                         ? 'bg-[#002f6c] text-white border-amber-400 shadow-sm'
                         : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-300'
@@ -1250,7 +1261,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                       setDocType('MEMORÁNDUM');
                     }
                   }}
-                  className={`py-2.5 px-3 rounded-xl text-xs font-black border-2 transition cursor-pointer ${
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold border-2 transition cursor-pointer ${
                     showOtherTypePicker
                       ? 'bg-[#002f6c] text-white border-amber-400 shadow-sm'
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-blue-300'
@@ -1292,35 +1303,67 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
               )}
             </section>
 
-            {/* PASO 2: DE QUIÉN VIENE -> A QUÉ ÁREA VA */}
+            {/* PASO 2: DE QUIÉN VIENE -> A QUÉ ÁREA VA (CON COLORES POR BLOQUE) */}
             <section className="space-y-3 pt-4 border-t border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <span
-                  className={`w-6 h-6 rounded-full text-xs font-black flex items-center justify-center shrink-0 ${
-                    step2Done ? 'bg-emerald-600 text-white' : 'bg-[#002f6c] text-white'
-                  }`}
-                >
-                  {step2Done ? <Check className="w-3.5 h-3.5" /> : '2'}
-                </span>
-                <h3 className="text-sm font-black text-[#001e47]">
-                  ¿De quién viene y a qué área va?
-                </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
+                      step2Done ? 'bg-emerald-600 text-white' : 'bg-[#002f6c] text-white'
+                    }`}
+                  >
+                    {step2Done ? <Check className="w-3.5 h-3.5" /> : '2'}
+                  </span>
+                  <h3 className="text-sm font-bold text-[#001e47]">
+                    ¿De quién viene y a qué área va?
+                  </h3>
+                </div>
+
+                {/* Guía visual rápida de colores por Superintendencia/Gerencia */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-950 border border-amber-300">
+                    <span className="w-2 h-2 rounded-full bg-amber-500" /> Gerencia
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-950 border border-blue-300">
+                    <span className="w-2 h-2 rounded-full bg-blue-600" /> Distribución
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-950 border border-emerald-300">
+                    <span className="w-2 h-2 rounded-full bg-emerald-600" /> Comercial
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-100 text-purple-950 border border-purple-300">
+                    <span className="w-2 h-2 rounded-full bg-purple-600" /> Adm. y Finanzas
+                  </span>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr] gap-3 items-start">
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-slate-600 block">De quién viene:</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-slate-700">De quién viene:</label>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${senderTheme.badgeClass}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${senderTheme.dotClass}`} />
+                      {senderTheme.shortGroup}
+                    </span>
+                  </div>
                   <select
                     value={senderUnit}
                     onChange={(e) => setSenderUnit(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:outline-none focus:ring-2 focus:ring-[#002f6c]"
+                    className={`w-full px-3 py-2.5 rounded-xl border-2 text-xs font-bold focus:outline-none ${senderTheme.selectClass}`}
                   >
-                    {SECRETARIA_SENDER_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
+                    {SECRETARIA_AREA_GROUPS.map((group) => (
+                      <optgroup key={group.id} label={group.groupLabel} className="bg-white text-slate-900">
+                        {group.options.map((opt) => (
+                          <option key={opt.value} value={opt.value} className="bg-white text-slate-900">
+                            {opt.label}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
-                    <option value="OTRO">Otra procedencia (escribir)...</option>
+                    <option value="OTRO" className="bg-white text-slate-900">
+                      Otra procedencia (escribir)...
+                    </option>
                   </select>
                   {senderUnit === 'OTRO' && (
                     <input
@@ -1334,23 +1377,37 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                   )}
                 </div>
 
-                <div className="hidden sm:flex items-center justify-center pt-7 text-amber-500">
+                <div className="hidden sm:flex items-center justify-center pt-8 text-amber-500">
                   <ArrowRight className="w-5 h-5" />
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-bold text-[#002f6c] block">A qué área va:</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-[#002f6c]">A qué área va:</label>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full border inline-flex items-center gap-1 ${targetTheme.badgeClass}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${targetTheme.dotClass}`} />
+                      {targetTheme.shortGroup}
+                    </span>
+                  </div>
                   <select
                     value={targetArea}
                     onChange={(e) => setTargetArea(e.target.value)}
-                    className="w-full px-3 py-2.5 rounded-xl border-2 border-blue-200 text-xs font-bold bg-blue-50/30 text-[#001e47] focus:outline-none focus:border-[#002f6c]"
+                    className={`w-full px-3 py-2.5 rounded-xl border-2 text-xs font-bold focus:outline-none ${targetTheme.selectClass}`}
                   >
-                    {SECRETARIA_AREA_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
+                    {SECRETARIA_AREA_GROUPS.map((group) => (
+                      <optgroup key={group.id} label={group.groupLabel} className="bg-white text-slate-900">
+                        {group.options.map((opt) => (
+                          <option key={opt.value} value={opt.value} className="bg-white text-slate-900">
+                            {opt.label}
+                          </option>
+                        ))}
+                      </optgroup>
                     ))}
-                    <option value="OTRO">Otra área (escribir)...</option>
+                    <option value="OTRO" className="bg-white text-slate-900">
+                      Otra área (escribir)...
+                    </option>
                   </select>
                   {targetArea === 'OTRO' && (
                     <input
@@ -1366,17 +1423,46 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
               </div>
             </section>
 
-            {/* PASO 3: ¿DE QUÉ TRATA? + OPCIONALES PLEGABLES */}
+            {/* PASO 3: ¿DE QUÉ TRATA? + PRIORIDAD DIRECTA (NORMAL / URGENTE EN ROJO) */}
             <section className="space-y-3 pt-4 border-t border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <span
-                  className={`w-6 h-6 rounded-full text-xs font-black flex items-center justify-center shrink-0 ${
-                    step3Done ? 'bg-emerald-600 text-white' : 'bg-[#002f6c] text-white'
-                  }`}
-                >
-                  {step3Done ? <Check className="w-3.5 h-3.5" /> : '3'}
-                </span>
-                <h3 className="text-sm font-black text-[#001e47]">¿De qué trata? (Asunto)</h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center shrink-0 ${
+                      step3Done ? 'bg-emerald-600 text-white' : 'bg-[#002f6c] text-white'
+                    }`}
+                  >
+                    {step3Done ? <Check className="w-3.5 h-3.5" /> : '3'}
+                  </span>
+                  <h3 className="text-sm font-bold text-[#001e47]">¿De qué trata? (Asunto)</h3>
+                </div>
+
+                {/* Botones rápidos de Prioridad para marcar Urgente en 1 clic */}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] font-bold text-slate-500 mr-0.5">Prioridad:</span>
+                  {SECRETARIA_PRIORITY_OPTIONS.map((p) => {
+                    const isSelected = priority === p;
+                    const isRed = p === 'Urgente' || p === 'Muy Urgente';
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setPriority(p)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                          isSelected
+                            ? isRed
+                              ? 'bg-red-600 text-white border-red-700 shadow-sm'
+                              : 'bg-slate-800 text-white border-slate-900'
+                            : isRed
+                            ? 'bg-red-50 text-red-700 border-red-200 hover:bg-red-100'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <input
@@ -1424,27 +1510,13 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                         value={citeNumber}
                         onChange={(e) => setCiteNumber(e.target.value)}
                         placeholder="Ej. GG-045/2026"
-                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-mono"
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
                       />
                     </div>
 
                     <div className="grid grid-cols-2 gap-2">
                       <div>
-                        <label className="font-bold text-slate-700 block mb-1">Prioridad</label>
-                        <select
-                          value={priority}
-                          onChange={(e) => setPriority(e.target.value as SecretariaPriority)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
-                        >
-                          {SECRETARIA_PRIORITY_OPTIONS.map((p) => (
-                            <option key={p} value={p}>
-                              {p}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="font-bold text-slate-700 block mb-1">Fojas</label>
+                        <label className="font-bold text-slate-700 block mb-1">Fojas / Anexos</label>
                         <input
                           type="text"
                           value={folios}
@@ -1452,6 +1524,20 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                           placeholder="1"
                           className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
                         />
+                      </div>
+                      <div>
+                        <label className="font-bold text-slate-700 block mb-1">Estado inicial</label>
+                        <select
+                          value={status}
+                          onChange={(e) => setStatus(e.target.value)}
+                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                        >
+                          {SECRETARIA_STATUS_OPTIONS.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                     </div>
 
@@ -1463,27 +1549,12 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                         type="text"
                         value={senderName}
                         onChange={(e) => setSenderName(e.target.value)}
-                        placeholder="Opcional"
+                        placeholder="Ej. Ing. Alex Coa"
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                       />
                     </div>
 
                     <div>
-                      <label className="font-bold text-slate-700 block mb-1">Estado inicial</label>
-                      <select
-                        value={status}
-                        onChange={(e) => setStatus(e.target.value)}
-                        className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
-                      >
-                        {SECRETARIA_STATUS_OPTIONS.map((st) => (
-                          <option key={st} value={st}>
-                            {st}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="sm:col-span-2">
                       <label className="font-bold text-slate-700 block mb-1">
                         Observación / Proveído
                       </label>
@@ -1502,14 +1573,23 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
 
             {/* PASO 4: GUARDAR */}
             <section className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
-              <div className="flex items-center gap-2 text-xs text-slate-600">
-                <span className="w-6 h-6 rounded-full bg-[#002f6c] text-white text-xs font-black flex items-center justify-center shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                <span className="w-6 h-6 rounded-full bg-[#002f6c] text-white text-xs font-bold flex items-center justify-center shrink-0">
                   4
                 </span>
-                <span className="font-semibold">
-                  <strong className="text-[#001e47]">{resolvedTypePreview}</strong> ·{' '}
-                  {resolvedSenderPreview} ➔{' '}
-                  <strong className="text-[#002f6c]">{resolvedAreaPreview}</strong>
+                <strong className="text-[#001e47]">{resolvedTypePreview}</strong>
+                {priority !== 'Normal' && (
+                  <span className="px-2 py-0.5 rounded-md bg-red-600 text-white text-[10px] font-bold uppercase">
+                    {priority}
+                  </span>
+                )}
+                <span>·</span>
+                <span className={`px-2 py-0.5 rounded-md border text-[11px] font-bold ${senderTheme.badgeClass}`}>
+                  {senderTheme.label}
+                </span>
+                <span className="text-amber-600 font-bold">➔</span>
+                <span className={`px-2 py-0.5 rounded-md border text-[11px] font-bold ${targetTheme.badgeClass}`}>
+                  {targetTheme.label}
                 </span>
               </div>
 
@@ -1526,7 +1606,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                 <button
                   type="submit"
                   disabled={isSubmitting || uploadingFiles}
-                  className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-gradient-to-r from-[#001e47] via-[#002f6c] to-[#004b93] hover:from-[#002f6c] hover:to-[#003876] disabled:opacity-50 text-white px-6 py-3 rounded-xl text-xs font-black shadow-lg border border-amber-400/60 transition cursor-pointer"
+                  className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-gradient-to-r from-[#001e47] via-[#002f6c] to-[#004b93] hover:from-[#002f6c] hover:to-[#003876] disabled:opacity-50 text-white px-6 py-3 rounded-xl text-xs font-bold shadow-lg border border-amber-400/60 transition cursor-pointer"
                 >
                   {isSubmitting ? (
                     <>
@@ -1547,44 +1627,53 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
       )}
 
       {/* =================================================================== */}
-      {/* VISTA 2: MIS ARCHIVOS (TABLA LIMPIA + FILTROS EN UNA SOLA BARRA)    */}
+      {/* VISTA 2: MIS ARCHIVOS (COLORES POR ÁREA, ROJO URGENTE, FECHA+HORA)  */}
       {/* =================================================================== */}
       {viewMode === 'files' && (
         <div className="space-y-4">
           <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-sm space-y-3">
-            {/* Pastillas rápidas */}
+            {/* Pastillas rápidas + leyenda de colores */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
                   [
                     { id: 'TODOS', label: `Todos (${counts.all})` },
+                    { id: 'URGENTES', label: `Urgentes (${counts.urgent})` },
                     { id: 'NOTA', label: `Notas (${counts.nota})` },
                     { id: 'CARTA', label: `Cartas (${counts.carta})` },
                     { id: 'INFORME', label: `Informes (${counts.informe})` },
                     { id: 'SIN_ARCHIVO', label: `Sin archivo (${counts.noFile})` },
                   ] as { id: QuickPill; label: string }[]
-                ).map((pill) => (
-                  <button
-                    key={pill.id}
-                    type="button"
-                    onClick={() => setQuickPill(pill.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer border ${
-                      quickPill === pill.id
-                        ? 'bg-[#002f6c] text-white border-amber-400'
-                        : pill.id === 'SIN_ARCHIVO' && counts.noFile > 0
-                        ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {pill.label}
-                  </button>
-                ))}
+                ).map((pill) => {
+                  const isActive = quickPill === pill.id;
+                  const isUrgentPill = pill.id === 'URGENTES';
+                  return (
+                    <button
+                      key={pill.id}
+                      type="button"
+                      onClick={() => setQuickPill(pill.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer border ${
+                        isActive
+                          ? isUrgentPill
+                            ? 'bg-red-600 text-white border-red-700'
+                            : 'bg-[#002f6c] text-white border-amber-400'
+                          : isUrgentPill && counts.urgent > 0
+                          ? 'bg-red-50 text-red-700 border-red-300 hover:bg-red-100'
+                          : pill.id === 'SIN_ARCHIVO' && counts.noFile > 0
+                          ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {pill.label}
+                    </button>
+                  );
+                })}
               </div>
 
               <button
                 type="button"
                 onClick={() => void handleOpenNew()}
-                className="flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-3.5 py-2 rounded-xl text-xs font-black border border-amber-400/50 cursor-pointer"
+                className="flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-3.5 py-2 rounded-xl text-xs font-bold border border-amber-400/50 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 text-amber-300" />
                 <span>Nuevo</span>
@@ -1600,11 +1689,14 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white focus:outline-none focus:ring-2 focus:ring-[#002f6c]"
                 >
                   <option value="TODOS">Todas las áreas</option>
-                  {uniqueAreas.map((a) => (
-                    <option key={a} value={a}>
-                      {formatFriendlyLabel(a)}
-                    </option>
-                  ))}
+                  {uniqueAreas.map((a) => {
+                    const th = getAreaColorTheme(a);
+                    return (
+                      <option key={a} value={a}>
+                        {th.label} ({th.shortGroup})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div className="sm:col-span-8 relative">
@@ -1613,10 +1705,27 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Buscar por asunto, CITE o nombre de archivo..."
+                  placeholder="Buscar por asunto, CITE, área o nombre de archivo..."
                   className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#002f6c]"
                 />
               </div>
+            </div>
+
+            {/* Leyenda compacta de colores de áreas */}
+            <div className="flex flex-wrap items-center gap-2 pt-1 text-[10px] font-bold text-slate-600">
+              <span>Colores por área:</span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-950 border border-amber-300">
+                <span className="w-2 h-2 rounded-full bg-amber-500" /> Gerencia
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100 text-blue-950 border border-blue-300">
+                <span className="w-2 h-2 rounded-full bg-blue-600" /> Distribución / Técnica
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-950 border border-emerald-300">
+                <span className="w-2 h-2 rounded-full bg-emerald-600" /> Comercial (ODECO / Medidores)
+              </span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-100 text-purple-950 border border-purple-300">
+                <span className="w-2 h-2 rounded-full bg-purple-600" /> Adm. y Finanzas
+              </span>
             </div>
           </div>
 
@@ -1635,7 +1744,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                 <button
                   type="button"
                   onClick={() => void handleOpenNew()}
-                  className="inline-flex items-center gap-1.5 bg-[#002f6c] text-white px-4 py-2 rounded-xl text-xs font-black cursor-pointer"
+                  className="inline-flex items-center gap-1.5 bg-[#002f6c] text-white px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
                 >
                   <Plus className="w-4 h-4 text-amber-300" />
                   <span>Registrar Documento</span>
@@ -1646,79 +1755,152 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[#001e47] text-white text-[11px] font-bold border-b-2 border-amber-400">
-                      <th className="p-3 w-24">N° / Fecha</th>
-                      <th className="p-3 w-28">Tipo</th>
-                      <th className="p-3 min-w-[260px]">Asunto y Ruta</th>
+                      <th className="p-3 w-32">N° / Fecha y Hora</th>
+                      <th className="p-3 w-32">Tipo</th>
+                      <th className="p-3 min-w-[280px]">Asunto y Ruta</th>
                       <th className="p-3 w-52">Archivo</th>
-                      <th className="p-3 w-44 text-right">Estado y Acciones</th>
+                      <th className="p-3 w-48 text-right">Estado y Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {filteredDocuments.map((doc) => (
-                      <tr key={doc.id} className="hover:bg-blue-50/30 transition align-middle">
-                        <td className="p-3 whitespace-nowrap">
-                          <span className="font-mono font-black text-[#002f6c] text-xs">
-                            #{doc.correlative_number}
-                          </span>
-                          <p className="text-[11px] text-slate-500 font-mono mt-0.5">
-                            {doc.received_date}
-                          </p>
-                        </td>
+                    {filteredDocuments.map((doc) => {
+                      const isUrgent =
+                        doc.priority === 'Urgente' || doc.priority === 'Muy Urgente';
+                      const rowSenderTheme = getAreaColorTheme(doc.sender_unit);
+                      const rowTargetTheme = getAreaColorTheme(doc.target_area);
 
-                        <td className="p-3">
-                          <span
-                            className={`inline-block px-2.5 py-0.5 rounded-md text-[11px] font-bold border ${getDocTypeBadge(
-                              doc.doc_type
-                            )}`}
-                          >
-                            {formatFriendlyLabel(doc.doc_type)}
-                          </span>
-                          {doc.cite_number && doc.cite_number !== 'S/N' && (
-                            <p className="font-mono text-[10px] text-slate-500 mt-1">
-                              {doc.cite_number}
-                            </p>
-                          )}
-                        </td>
-
-                        <td className="p-3 space-y-1">
-                          <p className="font-bold text-slate-900 leading-snug">
-                            {formatFriendlyLabel(doc.subject)}
-                          </p>
-                          <p className="text-[11px] text-slate-600">
-                            De: <span className="font-semibold">{formatFriendlyLabel(doc.sender_unit)}</span>{' '}
-                            <span className="text-amber-600 font-bold">➔</span> Para:{' '}
-                            <span className="font-bold text-[#002f6c]">
-                              {formatFriendlyLabel(doc.target_area)}
+                      return (
+                        <tr
+                          key={doc.id}
+                          className={`transition align-middle ${
+                            isUrgent
+                              ? 'bg-red-50/35 hover:bg-red-50/60 border-l-4 border-l-red-600'
+                              : 'hover:bg-blue-50/30'
+                          }`}
+                        >
+                          {/* COLUMNA 1: N° + FECHA + HORA */}
+                          <td className="p-3 whitespace-nowrap">
+                            <span className="font-bold text-[#002f6c] text-xs">
+                              #{doc.correlative_number}
                             </span>
-                          </p>
-                        </td>
+                            <p className="text-[11px] text-slate-700 font-semibold mt-0.5">
+                              {doc.received_date}
+                            </p>
+                            <p className="text-[11px] text-[#004b93] font-bold flex items-center gap-1 mt-0.5">
+                              <Clock className="w-3 h-3 text-amber-600" />
+                              <span>{doc.received_time || '08:30'}</span>
+                            </p>
+                          </td>
 
-                        <td className="p-3">
-                          {doc.attachments.length > 0 ? (
-                            <div className="space-y-1.5">
-                              {doc.attachments.map((att) => (
-                                <div key={att.id} className="flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewFile({ attachment: att, doc })}
-                                    className="flex-1 flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold min-w-0 cursor-pointer"
-                                    title={att.name}
-                                  >
-                                    <Eye className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                                    <span className="truncate">Ver archivo</span>
-                                  </button>
-                                  <a
-                                    href={att.url}
-                                    download={att.name}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700"
-                                    title={`Descargar ${att.name}`}
-                                  >
-                                    <Download className="w-3.5 h-3.5" />
-                                  </a>
-                                </div>
-                              ))}
+                          {/* COLUMNA 2: TIPO + ALERTA ROJA URGENTE */}
+                          <td className="p-3">
+                            <div className="flex flex-col items-start gap-1">
+                              <span
+                                className={`inline-block px-2.5 py-0.5 rounded-md text-[11px] font-bold border ${getDocTypeBadge(
+                                  doc.doc_type
+                                )}`}
+                              >
+                                {formatFriendlyLabel(doc.doc_type)}
+                              </span>
+
+                              {isUrgent && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide shadow-sm ${
+                                    doc.priority === 'Muy Urgente'
+                                      ? 'bg-red-600 text-white border border-red-700'
+                                      : 'bg-red-100 text-red-800 border border-red-500'
+                                  }`}
+                                >
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span>{doc.priority.toUpperCase()}</span>
+                                </span>
+                              )}
+
+                              {doc.cite_number && doc.cite_number !== 'S/N' && (
+                                <p className="text-[10px] text-slate-500 font-semibold">
+                                  {doc.cite_number}
+                                </p>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* COLUMNA 3: ASUNTO + RUTA CON COLORES POR ÁREA */}
+                          <td className="p-3 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p
+                                className={`font-bold leading-snug ${
+                                  isUrgent ? 'text-red-950' : 'text-slate-900'
+                                }`}
+                              >
+                                {formatFriendlyLabel(doc.subject)}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="text-slate-500 font-semibold">De:</span>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-bold ${rowSenderTheme.badgeClass}`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${rowSenderTheme.dotClass}`}
+                                />
+                                {rowSenderTheme.label}
+                              </span>
+                              <span className="text-amber-600 font-bold">➔</span>
+                              <span className="text-slate-500 font-semibold">Para:</span>
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-bold ${rowTargetTheme.badgeClass}`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${rowTargetTheme.dotClass}`}
+                                />
+                                {rowTargetTheme.label}
+                              </span>
+                            </div>
+                          </td>
+
+                          {/* COLUMNA 4: ARCHIVO */}
+                          <td className="p-3">
+                            {doc.attachments.length > 0 ? (
+                              <div className="space-y-1.5">
+                                {doc.attachments.map((att) => (
+                                  <div key={att.id} className="flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setPreviewFile({ attachment: att, doc })}
+                                      className="flex-1 flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold min-w-0 cursor-pointer"
+                                      title={att.name}
+                                    >
+                                      <Eye className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                      <span className="truncate">Ver archivo</span>
+                                    </button>
+                                    <a
+                                      href={att.url}
+                                      download={att.name}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700"
+                                      title={`Descargar ${att.name}`}
+                                    >
+                                      <Download className="w-3.5 h-3.5" />
+                                    </a>
+                                  </div>
+                                ))}
+                                <button
+                                  type="button"
+                                  disabled={attachingDocId === doc.id}
+                                  onClick={() => {
+                                    rowUploadTargetRef.current = doc;
+                                    rowFileInputRef.current?.click();
+                                  }}
+                                  className="text-[10px] font-bold text-[#004b93] hover:underline cursor-pointer"
+                                >
+                                  {attachingDocId === doc.id
+                                    ? 'Subiendo...'
+                                    : '+ Agregar otro archivo'}
+                                </button>
+                              </div>
+                            ) : (
                               <button
                                 type="button"
                                 disabled={attachingDocId === doc.id}
@@ -1726,75 +1908,66 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                                   rowUploadTargetRef.current = doc;
                                   rowFileInputRef.current?.click();
                                 }}
-                                className="text-[10px] font-bold text-[#004b93] hover:underline cursor-pointer"
+                                className="flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
                               >
-                                {attachingDocId === doc.id ? 'Subiendo...' : '+ Agregar otro archivo'}
+                                {attachingDocId === doc.id ? (
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Upload className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {attachingDocId === doc.id ? 'Subiendo...' : 'Subir archivo'}
+                                </span>
+                              </button>
+                            )}
+                          </td>
+
+                          {/* COLUMNA 5: ESTADO Y ACCIONES */}
+                          <td className="p-3 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              <select
+                                value={doc.status}
+                                onChange={(e) => void handleQuickStatusChange(doc, e.target.value)}
+                                className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${getStatusBadge(
+                                  doc.status
+                                )}`}
+                              >
+                                {SECRETARIA_STATUS_OPTIONS.map((st) => (
+                                  <option key={st} value={st} className="bg-white text-slate-900">
+                                    {st}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <button
+                                type="button"
+                                onClick={() => openHojaDeRutaPrint(doc)}
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-100 text-[#002f6c] cursor-pointer"
+                                title="Imprimir Hoja de Ruta Documental"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEdit(doc)}
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-amber-800 cursor-pointer"
+                                title="Editar"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteDoc(doc)}
+                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-red-700 cursor-pointer"
+                                title="Eliminar"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={attachingDocId === doc.id}
-                              onClick={() => {
-                                rowUploadTargetRef.current = doc;
-                                rowFileInputRef.current?.click();
-                              }}
-                              className="flex items-center gap-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
-                            >
-                              {attachingDocId === doc.id ? (
-                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Upload className="w-3.5 h-3.5" />
-                              )}
-                              <span>{attachingDocId === doc.id ? 'Subiendo...' : 'Subir archivo'}</span>
-                            </button>
-                          )}
-                        </td>
-
-                        <td className="p-3 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
-                            <select
-                              value={doc.status}
-                              onChange={(e) => void handleQuickStatusChange(doc, e.target.value)}
-                              className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${getStatusBadge(
-                                doc.status
-                              )}`}
-                            >
-                              {SECRETARIA_STATUS_OPTIONS.map((st) => (
-                                <option key={st} value={st} className="bg-white text-slate-900">
-                                  {st}
-                                </option>
-                              ))}
-                            </select>
-
-                            <button
-                              type="button"
-                              onClick={() => openSlipPrint(doc)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-100 text-[#002f6c] cursor-pointer"
-                              title="Imprimir boleta"
-                            >
-                              <Printer className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEdit(doc)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-amber-800 cursor-pointer"
-                              title="Editar"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteDoc(doc)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-red-700 cursor-pointer"
-                              title="Eliminar"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1804,7 +1977,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
       )}
 
       {/* =================================================================== */}
-      {/* VISTA 3: IMPRESIÓN OFICIAL (LIBRO GENERAL O BOLETA INDIVIDUAL)      */}
+      {/* VISTA 3: IMPRESIÓN OFICIAL (HOJA DE RUTA DOCUMENTAL O LIBRO)        */}
       {/* =================================================================== */}
       {viewMode === 'print' && (
         <div className="space-y-4">
@@ -1813,22 +1986,13 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
               <button
                 type="button"
                 onClick={() => setViewMode('files')}
-                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-xl text-xs font-black cursor-pointer"
+                className="flex items-center gap-2 bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
               >
                 <ArrowLeft className="w-4 h-4" />
                 <span>Volver a Mis Archivos</span>
               </button>
 
               <div className="flex items-center bg-white rounded-xl border border-blue-200 p-1">
-                <button
-                  type="button"
-                  onClick={() => setPrintMode('book')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                    printMode === 'book' ? 'bg-[#002f6c] text-white' : 'text-slate-600'
-                  }`}
-                >
-                  Libro General ({filteredDocuments.length})
-                </button>
                 <button
                   type="button"
                   disabled={!printSlipDoc && documents.length === 0}
@@ -1840,35 +2004,76 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                     printMode === 'slip' ? 'bg-[#002f6c] text-white' : 'text-slate-600'
                   }`}
                 >
-                  Boleta Individual
+                  Hoja de Ruta Documental
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintMode('book')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                    printMode === 'book' ? 'bg-[#002f6c] text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Libro General ({filteredDocuments.length})
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowPrintSettings(!showPrintSettings)}
-                className="flex items-center gap-1.5 bg-white border border-blue-300 hover:bg-blue-100 text-[#002f6c] px-3 py-2 rounded-xl text-xs font-bold cursor-pointer"
-              >
-                <Settings2 className="w-4 h-4" />
-                <span>Encabezados</span>
-              </button>
+              {printMode === 'slip' ? (
+                <>
+                  {documents.length > 1 && (
+                    <select
+                      value={printSlipDoc?.id || ''}
+                      onChange={(e) => {
+                        const found = documents.find((d) => d.id === e.target.value);
+                        if (found) setPrintSlipDoc(found);
+                      }}
+                      className="px-3 py-2 rounded-xl border border-blue-300 bg-white text-xs font-bold text-[#002f6c]"
+                    >
+                      {documents.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          #{d.correlative_number} · {formatFriendlyLabel(d.doc_type)} ·{' '}
+                          {d.subject.slice(0, 35)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <label className="inline-flex items-center gap-1.5 bg-white border border-blue-200 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={prefillFirstPass}
+                      onChange={(e) => setPrefillFirstPass(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>Prellenar Pase 1</span>
+                  </label>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowPrintSettings(!showPrintSettings)}
+                  className="flex items-center gap-1.5 bg-white border border-blue-300 hover:bg-blue-100 text-[#002f6c] px-3 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  <Settings2 className="w-4 h-4" />
+                  <span>Encabezados</span>
+                </button>
+              )}
             </div>
 
             <button
               type="button"
               onClick={() => window.print()}
-              className="flex items-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white px-5 py-2.5 rounded-xl text-xs font-black shadow-lg border border-amber-400/60 cursor-pointer"
+              className="flex items-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white px-5 py-2.5 rounded-xl text-xs font-bold shadow-lg border border-amber-400/60 cursor-pointer"
             >
               <Printer className="w-4 h-4 text-amber-300" />
               <span>Imprimir Ahora</span>
             </button>
           </div>
 
-          {showPrintSettings && (
+          {showPrintSettings && printMode === 'book' && (
             <div className="bg-white p-5 rounded-2xl border border-blue-200 shadow-sm space-y-4 print:hidden">
-              <h4 className="text-xs font-black uppercase text-[#002f6c] flex items-center gap-2">
+              <h4 className="text-xs font-bold uppercase text-[#002f6c] flex items-center gap-2">
                 <Sliders className="w-4 h-4" />
-                Personalizar Textos de Impresión
+                Personalizar Textos del Libro General
               </h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
                 <div>
@@ -1911,178 +2116,434 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
             </div>
           )}
 
-          <div className="print-area bg-white text-slate-900 p-6 sm:p-8 rounded-2xl border border-slate-300 shadow-xl max-w-5xl mx-auto print:shadow-none print:border-none print:w-full print:p-0 font-sans">
-            <div className="flex justify-between items-start border-b-2 border-[#001e47] pb-4 mb-5">
-              <div className="flex items-center gap-4">
-                <img src="/logo-ende.png" alt="ENDE DEORURO" className="h-12 w-auto object-contain" />
-                <div>
-                  <h2 className="text-base sm:text-lg font-black uppercase text-[#001e47] tracking-tight">
-                    {printTitle}
-                  </h2>
-                  <p className="text-xs font-extrabold text-[#004b93] uppercase tracking-wide">
-                    {printMode === 'book'
-                      ? printSubtitle
-                      : 'HOJA DE RUTA Y CARGO DE DERIVACIÓN DE DOCUMENTO'}
-                  </p>
-                </div>
-              </div>
+          {/* CONTENEDOR IMPRIMIBLE OFICIAL EN TAHOMA */}
+          <div
+            className="print-area bg-white text-slate-900 p-6 sm:p-7 rounded-2xl border border-slate-300 shadow-xl max-w-4xl mx-auto print:shadow-none print:border-none print:w-full print:max-w-none print:p-0"
+            style={{ fontFamily: TAHOMA_FONT_FAMILY }}
+          >
+            {printMode === 'slip' && printSlipDoc ? (
+              /* ============================================================== */
+              /* PLANTILLA OFICIAL: HOJA DE RUTA DOCUMENTAL — ENDE DEORURO      */
+              /* Calibrada exactamente para 1 hoja tamaño Carta (Letter)        */
+              /* ============================================================== */
+              (() => {
+                const docYear = (printSlipDoc.received_date || '').slice(0, 4) || '2026';
+                const routeCode = `ENDEOR-${docYear}-${String(
+                  printSlipDoc.correlative_number
+                ).padStart(4, '0')}`;
+                const senderLabel = formatFriendlyLabel(printSlipDoc.sender_unit);
+                const targetLabel = formatFriendlyLabel(printSlipDoc.target_area);
+                const citePart =
+                  printSlipDoc.cite_number && printSlipDoc.cite_number !== 'S/N'
+                    ? ` (${printSlipDoc.cite_number})`
+                    : '';
 
-              <div className="text-right">
-                <span className="inline-block bg-[#002f6c] text-white font-mono font-bold text-xs px-3 py-1.5 rounded uppercase border border-amber-400">
-                  {printMode === 'book'
-                    ? 'LIBRO CORRELATIVO'
-                    : `REGISTRO #${printSlipDoc?.correlative_number || '-'}`}
-                </span>
-                <p className="text-[10px] text-slate-500 font-bold mt-1 font-mono">
-                  EMISIÓN:{' '}
-                  {new Date().toLocaleDateString('es-BO', {
-                    day: '2-digit',
-                    month: '2-digit',
-                    year: 'numeric',
-                  })}
-                </p>
-              </div>
-            </div>
+                return (
+                  <div className="space-y-2.5 text-slate-900">
+                    {/* ENCABEZADO SUPERIOR */}
+                    <div className="flex items-center justify-between gap-4 border-b-2 border-[#1d4e89] pb-2.5">
+                      <div className="flex items-center gap-3.5">
+                        <img
+                          src="/logo_ende_deoruro.png"
+                          alt="ENDE DEORURO"
+                          className="h-11 w-auto object-contain"
+                        />
+                        <div>
+                          <h1 className="text-lg sm:text-xl font-bold text-[#1d4e89] tracking-wide uppercase leading-tight">
+                            HOJA DE RUTA DOCUMENTAL
+                          </h1>
+                          <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                            CONTROL, UBICACIÓN Y SEGUIMIENTO DE TRÁMITES
+                          </p>
+                        </div>
+                      </div>
 
-            {printMode === 'book' ? (
-              <div className="overflow-x-auto mb-8">
-                <table className="w-full border-collapse text-[11px]">
-                  <thead>
-                    <tr className="bg-[#001e47] text-white font-black uppercase text-left">
-                      <th className="p-2 text-center w-12 border border-slate-900">NRO</th>
-                      <th className="p-2 text-center w-24 border border-slate-900">FECHA</th>
-                      <th className="p-2 w-28 border border-slate-900">TIPO / CITE</th>
-                      <th className="p-2 w-40 border border-slate-900">PROCEDENCIA</th>
-                      <th className="p-2 w-40 border border-slate-900">ÁREA DESTINO</th>
-                      <th className="p-2 border border-slate-900">REFERENCIA / ASUNTO</th>
-                      <th className="p-2 w-36 border border-slate-900 text-center">FIRMA / SELLO</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-300 border border-slate-300 font-semibold">
-                    {filteredDocuments.map((d) => (
-                      <tr key={d.id}>
-                        <td className="p-2 text-center font-mono font-black border-r border-slate-300">
-                          {d.correlative_number}
-                        </td>
-                        <td className="p-2 text-center font-mono border-r border-slate-300">
-                          <div>{d.received_date}</div>
-                          <div className="text-[9px] text-slate-500">{d.received_time}</div>
-                        </td>
-                        <td className="p-2 border-r border-slate-300">
-                          <div className="font-black">{d.doc_type}</div>
-                          <div className="font-mono text-[10px]">{d.cite_number}</div>
-                        </td>
-                        <td className="p-2 uppercase text-[10px] border-r border-slate-300">
-                          {d.sender_unit}
-                        </td>
-                        <td className="p-2 uppercase text-[10px] font-black border-r border-slate-300">
-                          {d.target_area}
-                        </td>
-                        <td className="p-2 uppercase text-[10px] border-r border-slate-300">
-                          {d.subject}
-                        </td>
-                        <td className="p-4 border-r border-slate-300 min-h-[3rem]">&nbsp;</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                      <div className="border-2 border-[#1d4e89] rounded-lg px-3.5 py-1.5 min-w-[205px] text-center bg-slate-50/60">
+                        <span className="block text-[9px] font-bold uppercase text-slate-500 tracking-wider">
+                          N° DE RUTA / REGISTRO
+                        </span>
+                        <span className="block text-sm font-bold text-[#1d4e89] border-b border-slate-400 pb-0.5 mt-0.5">
+                          {routeCode}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 1. IDENTIFICACIÓN DEL PROCESO O SOLICITUD */}
+                    <div>
+                      <h2 className="text-[11px] font-bold text-[#1d4e89] uppercase tracking-wide mb-1">
+                        1. IDENTIFICACIÓN DEL PROCESO O SOLICITUD
+                      </h2>
+                      <div className="border border-slate-300 rounded-md px-3 py-2 bg-slate-50/40 space-y-1.5 text-[11px]">
+                        <div className="grid grid-cols-12 gap-3 items-center">
+                          <div className="col-span-6 flex items-baseline gap-1.5">
+                            <span className="font-bold text-slate-700 shrink-0">
+                              Fecha Ingreso:
+                            </span>
+                            <span className="flex-1 border-b border-slate-300 px-1 font-semibold text-slate-900">
+                              {printSlipDoc.received_date} &nbsp;·&nbsp;{' '}
+                              {printSlipDoc.received_time || '08:30'}
+                            </span>
+                          </div>
+
+                          <div className="col-span-6 flex flex-wrap items-center justify-end gap-2.5">
+                            <span className="font-bold text-slate-700">Prioridad:</span>
+                            {(['Normal', 'Urgente', 'Muy Urgente'] as SecretariaPriority[]).map(
+                              (p) => {
+                                const checked = printSlipDoc.priority === p;
+                                const isRed = checked && (p === 'Urgente' || p === 'Muy Urgente');
+                                return (
+                                  <span
+                                    key={p}
+                                    className={`inline-flex items-center gap-1 font-semibold ${
+                                      isRed ? 'text-red-700 font-bold' : 'text-slate-800'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-3.5 h-3.5 border inline-flex items-center justify-center text-[10px] leading-none ${
+                                        isRed
+                                          ? 'border-red-700 bg-red-100 text-red-800'
+                                          : checked
+                                          ? 'border-slate-800 bg-slate-200 text-slate-900'
+                                          : 'border-slate-500 bg-white'
+                                      }`}
+                                    >
+                                      {checked ? '✓' : ''}
+                                    </span>
+                                    <span>{p}</span>
+                                  </span>
+                                );
+                              }
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-12 gap-3 items-baseline">
+                          <div className="col-span-12 flex items-baseline gap-1.5">
+                            <span className="font-bold text-slate-700 shrink-0">
+                              Remitente / Solicitante:
+                            </span>
+                            <span className="flex-1 border-b border-slate-300 px-1 font-semibold text-slate-900">
+                              {printSlipDoc.sender_name
+                                ? `${printSlipDoc.sender_name} (${senderLabel})`
+                                : senderLabel}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-12 gap-3 items-baseline">
+                          <div className="col-span-8 flex items-baseline gap-1.5">
+                            <span className="font-bold text-slate-700 shrink-0">Área / Cargo:</span>
+                            <span className="flex-1 border-b border-slate-300 px-1 font-semibold text-slate-900">
+                              {senderLabel}
+                            </span>
+                          </div>
+                          <div className="col-span-4 flex items-baseline gap-1.5">
+                            <span className="font-bold text-slate-700 shrink-0">
+                              Fojas / Anexos:
+                            </span>
+                            <span className="flex-1 border-b border-slate-300 px-1 font-semibold text-slate-900">
+                              {printSlipDoc.folios || '1'}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="font-bold text-slate-700 shrink-0">
+                            Asunto / Proceso:
+                          </span>
+                          <span className="flex-1 border-b border-slate-300 px-1 font-bold text-slate-900">
+                            {formatFriendlyLabel(printSlipDoc.doc_type).toUpperCase()}
+                            {citePart} — {printSlipDoc.subject}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 2. HISTORIAL DE UBICACIÓN Y PASES (TRAZABILIDAD) */}
+                    <div>
+                      <h2 className="text-[11px] font-bold text-[#1d4e89] uppercase tracking-wide mb-1">
+                        2. HISTORIAL DE UBICACIÓN Y PASES (TRAZABILIDAD)
+                      </h2>
+                      <table className="w-full border-collapse border border-slate-400 text-[10px]">
+                        <thead>
+                          <tr className="bg-[#2563a8] text-white font-bold uppercase text-[10px]">
+                            <th className="py-1.5 px-1 text-center w-[5%] border border-[#1d4e89]">
+                              N°
+                            </th>
+                            <th className="py-1.5 px-2 text-center w-[30%] border border-[#1d4e89]">
+                              ORIGEN → DESTINO
+                            </th>
+                            <th className="py-1.5 px-2 text-center w-[17%] border border-[#1d4e89]">
+                              FECHA / HORA
+                            </th>
+                            <th className="py-1.5 px-2 text-center w-[28%] border border-[#1d4e89]">
+                              ACCIÓN / INSTRUCCIÓN
+                            </th>
+                            <th className="py-1.5 px-2 text-center w-[20%] border border-[#1d4e89]">
+                              RECEPCIÓN
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {[1, 2, 3, 4, 5].map((stepNum) => {
+                            const isFirst = stepNum === 1 && prefillFirstPass;
+                            return (
+                              <tr key={stepNum} className="h-[112px] align-top">
+                                <td className="border border-slate-400 bg-slate-100/70 text-center align-middle font-bold text-xs text-slate-800">
+                                  {stepNum}
+                                </td>
+
+                                {/* ORIGEN -> DESTINO */}
+                                <td className="border border-slate-400 p-1.5">
+                                  <div className="h-full flex flex-col justify-between">
+                                    <div className="min-h-[44px] border-b border-dotted border-slate-300 pb-1">
+                                      <span className="text-[9px] font-bold text-slate-500 block">
+                                        DE:
+                                      </span>
+                                      {isFirst && (
+                                        <span className="font-bold text-slate-900 text-[10px] leading-tight block mt-0.5">
+                                          {senderLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="min-h-[44px] pt-1">
+                                      <span className="text-[9px] font-bold text-slate-500 block">
+                                        A:
+                                      </span>
+                                      {isFirst && (
+                                        <span className="font-bold text-[#002f6c] text-[10px] leading-tight block mt-0.5">
+                                          {targetLabel}
+                                          {printSlipDoc.target_person
+                                            ? ` (${printSlipDoc.target_person})`
+                                            : ''}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </td>
+
+                                {/* FECHA / HORA */}
+                                <td className="border border-slate-400 p-1.5">
+                                  <div className="h-full flex flex-col justify-between">
+                                    <div className="min-h-[44px] border-b border-dotted border-slate-300 pb-1">
+                                      <span className="text-[9px] font-bold text-slate-500 block">
+                                        SALIDA:
+                                      </span>
+                                      {isFirst && (
+                                        <span className="font-semibold text-slate-900 text-[10px] block mt-0.5">
+                                          {printSlipDoc.received_date}{' '}
+                                          {printSlipDoc.received_time || ''}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="min-h-[44px] pt-1">
+                                      <span className="text-[9px] font-bold text-slate-500 block">
+                                        LLEGADA:
+                                      </span>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                {/* ACCIÓN / INSTRUCCIÓN */}
+                                <td className="border border-slate-400 p-1.5">
+                                  <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[9.5px] text-slate-800 mb-1.5">
+                                    <span className="inline-flex items-center gap-1">
+                                      <span className="w-3 h-3 border border-slate-500 inline-block shrink-0" />
+                                      <span>V°B° / Aprobación</span>
+                                    </span>
+                                    <span className="inline-flex items-center gap-1">
+                                      <span className="w-3 h-3 border border-slate-500 inline-block shrink-0" />
+                                      <span>Informe</span>
+                                    </span>
+                                    <span className="inline-flex items-center gap-1">
+                                      <span className="w-3 h-3 border border-slate-500 inline-block shrink-0" />
+                                      <span>Atención / Trámite</span>
+                                    </span>
+                                    <span className="inline-flex items-center gap-1">
+                                      <span className="w-3 h-3 border border-slate-500 inline-block shrink-0" />
+                                      <span>Archivo</span>
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-[8.5px] font-bold text-slate-500 uppercase block">
+                                      DETALLE / PROVEÍDO:
+                                    </span>
+                                    {isFirst && printSlipDoc.observations && (
+                                      <p className="text-[9.5px] text-slate-800 leading-tight mt-0.5">
+                                        {printSlipDoc.observations}
+                                      </p>
+                                    )}
+                                  </div>
+                                </td>
+
+                                {/* RECEPCIÓN (SELLO / FIRMA) */}
+                                <td className="border border-slate-400 p-1.5 align-bottom text-center">
+                                  <div className="h-full flex flex-col justify-end">
+                                    <div className="border-t border-slate-300 pt-0.5 text-[8.5px] text-slate-400 font-semibold">
+                                      Sello / Firma Recibido
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* 3. CIERRE DEL PROCESO */}
+                    <div className="border border-slate-300 rounded-md px-3 py-2 bg-slate-50/40 text-[10px] space-y-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="font-bold text-[#1d4e89] uppercase">
+                          3. CIERRE DEL PROCESO:
+                        </span>
+                        <span className="text-slate-700 font-semibold">
+                          Fecha: _____/_____/{docYear}
+                        </span>
+                        <span className="text-slate-400">•</span>
+                        <span className="font-semibold text-slate-700">Estado:</span>
+                        <span className="inline-flex items-center gap-1 text-slate-800">
+                          <span className="w-3 h-3 border border-slate-500 inline-block" />
+                          <span>Atendido / Resuelto</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-slate-800">
+                          <span className="w-3 h-3 border border-slate-500 inline-block" />
+                          <span>Archivado</span>
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-12 gap-3 items-end pt-1">
+                        <div className="col-span-5 flex items-baseline gap-1">
+                          <span className="text-slate-600 font-semibold shrink-0">
+                            Archivado en / Carpeta:
+                          </span>
+                          <span className="flex-1 border-b border-slate-400">&nbsp;</span>
+                        </div>
+                        <div className="col-span-3 flex items-baseline gap-1">
+                          <span className="text-slate-600 font-semibold shrink-0">
+                            N° Fojas Final:
+                          </span>
+                          <span className="flex-1 border-b border-slate-400">&nbsp;</span>
+                        </div>
+                        <div className="col-span-4 text-center">
+                          <div className="border-t border-slate-400 pt-0.5 text-[9px] text-slate-500 font-semibold w-4/5 mx-auto">
+                            Firma Responsable Cierre
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()
             ) : (
-              printSlipDoc && (
-                <div className="space-y-5 mb-10 text-xs">
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 border border-slate-300 rounded-xl p-4 bg-slate-50">
+              /* ============================================================== */
+              /* MODO LIBRO CORRELATIVO GENERAL                                 */
+              /* ============================================================== */
+              <div>
+                <div className="flex justify-between items-start border-b-2 border-[#001e47] pb-4 mb-5">
+                  <div className="flex items-center gap-4">
+                    <img
+                      src="/logo-ende.png"
+                      alt="ENDE DEORURO"
+                      className="h-12 w-auto object-contain"
+                    />
                     <div>
-                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
-                        N° Registro
-                      </span>
-                      <span className="font-mono font-black text-base text-[#002f6c]">
-                        #{printSlipDoc.correlative_number}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
-                        Fecha y Hora
-                      </span>
-                      <span className="font-mono font-bold">
-                        {printSlipDoc.received_date} · {printSlipDoc.received_time}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
-                        Tipo / CITE
-                      </span>
-                      <span className="font-black">
-                        {printSlipDoc.doc_type} · {printSlipDoc.cite_number}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
-                        Fojas / Prioridad
-                      </span>
-                      <span className="font-bold">
-                        {printSlipDoc.folios} · {printSlipDoc.priority}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div className="border border-slate-300 rounded-xl p-4">
-                      <span className="text-[10px] uppercase font-black text-slate-500 block">
-                        Procedencia / Remitente:
-                      </span>
-                      <p className="font-black text-sm mt-1">{printSlipDoc.sender_unit}</p>
-                      {printSlipDoc.sender_name && (
-                        <p className="text-slate-600 mt-0.5">{printSlipDoc.sender_name}</p>
-                      )}
-                    </div>
-                    <div className="border-2 border-[#002f6c] rounded-xl p-4 bg-blue-50/30">
-                      <span className="text-[10px] uppercase font-black text-[#002f6c] block">
-                        Derivado al Área:
-                      </span>
-                      <p className="font-black text-sm text-[#001e47] mt-1">
-                        {printSlipDoc.target_area}
+                      <h2 className="text-base sm:text-lg font-bold uppercase text-[#001e47] tracking-tight">
+                        {printTitle}
+                      </h2>
+                      <p className="text-xs font-bold text-[#004b93] uppercase tracking-wide">
+                        {printSubtitle}
                       </p>
-                      {printSlipDoc.target_person && (
-                        <p className="text-slate-600 mt-0.5">{printSlipDoc.target_person}</p>
-                      )}
                     </div>
                   </div>
 
-                  <div className="border border-slate-300 rounded-xl p-4">
-                    <span className="text-[10px] uppercase font-black text-slate-500 block">
-                      Referencia / Asunto:
+                  <div className="text-right">
+                    <span className="inline-block bg-[#002f6c] text-white font-bold text-xs px-3 py-1.5 rounded uppercase border border-amber-400">
+                      LIBRO CORRELATIVO
                     </span>
-                    <p className="font-black text-sm mt-1 uppercase">{printSlipDoc.subject}</p>
-                  </div>
-
-                  <div className="border border-slate-300 rounded-xl p-4 min-h-[110px]">
-                    <span className="text-[10px] uppercase font-black text-slate-500 block">
-                      Proveído / Instrucción / Sello de Recepción:
-                    </span>
-                    <p className="text-slate-700 mt-2">{printSlipDoc.observations || ''}</p>
+                    <p className="text-[10px] text-slate-500 font-bold mt-1">
+                      EMISIÓN:{' '}
+                      {new Date().toLocaleDateString('es-BO', {
+                        day: '2-digit',
+                        month: '2-digit',
+                        year: 'numeric',
+                      })}
+                    </p>
                   </div>
                 </div>
-              )
-            )}
 
-            <div className="grid grid-cols-2 gap-12 pt-10 text-center text-xs sm:text-sm">
-              <div>
-                <div className="border-b-2 border-slate-400 w-3/4 mx-auto mb-2"></div>
-                <p className="font-black text-slate-900 uppercase">{printSignLeft}</p>
-                <p className="text-xs text-slate-600 font-bold uppercase">ENDE DEORURO S.A.</p>
+                <div className="overflow-x-auto mb-8">
+                  <table className="w-full border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-[#001e47] text-white font-bold uppercase text-left">
+                        <th className="p-2 text-center w-12 border border-slate-900">NRO</th>
+                        <th className="p-2 text-center w-24 border border-slate-900">
+                          FECHA / HORA
+                        </th>
+                        <th className="p-2 w-28 border border-slate-900">TIPO / CITE</th>
+                        <th className="p-2 w-40 border border-slate-900">PROCEDENCIA</th>
+                        <th className="p-2 w-40 border border-slate-900">ÁREA DESTINO</th>
+                        <th className="p-2 border border-slate-900">REFERENCIA / ASUNTO</th>
+                        <th className="p-2 w-36 border border-slate-900 text-center">
+                          FIRMA / SELLO
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-300 border border-slate-300 font-semibold">
+                      {filteredDocuments.map((d) => (
+                        <tr key={d.id}>
+                          <td className="p-2 text-center font-bold border-r border-slate-300">
+                            {d.correlative_number}
+                          </td>
+                          <td className="p-2 text-center border-r border-slate-300">
+                            <div>{d.received_date}</div>
+                            <div className="text-[10px] text-slate-600">{d.received_time}</div>
+                          </td>
+                          <td className="p-2 border-r border-slate-300">
+                            <div className="font-bold">{formatFriendlyLabel(d.doc_type)}</div>
+                            <div className="text-[10px]">{d.cite_number}</div>
+                            {d.priority !== 'Normal' && (
+                              <div className="text-[9px] font-bold text-red-700 uppercase">
+                                {d.priority}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-2 text-[10px] border-r border-slate-300">
+                            {formatFriendlyLabel(d.sender_unit)}
+                          </td>
+                          <td className="p-2 text-[10px] font-bold border-r border-slate-300">
+                            {formatFriendlyLabel(d.target_area)}
+                          </td>
+                          <td className="p-2 uppercase text-[10px] border-r border-slate-300">
+                            {d.subject}
+                          </td>
+                          <td className="p-4 border-r border-slate-300 min-h-[3rem]">&nbsp;</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="grid grid-cols-2 gap-12 pt-10 text-center text-xs sm:text-sm">
+                  <div>
+                    <div className="border-b-2 border-slate-400 w-3/4 mx-auto mb-2"></div>
+                    <p className="font-bold text-slate-900 uppercase">{printSignLeft}</p>
+                    <p className="text-xs text-slate-600 font-bold uppercase">ENDE DEORURO S.A.</p>
+                  </div>
+                  <div>
+                    <div className="border-b-2 border-slate-400 w-3/4 mx-auto mb-2"></div>
+                    <p className="font-bold text-slate-900 uppercase">{printSignRight}</p>
+                    <p className="text-xs text-slate-600 font-bold uppercase">ENDE DEORURO S.A.</p>
+                  </div>
+                </div>
               </div>
-              <div>
-                <div className="border-b-2 border-slate-400 w-3/4 mx-auto mb-2"></div>
-                <p className="font-black text-slate-900 uppercase">{printSignRight}</p>
-                <p className="text-xs text-slate-600 font-bold uppercase">ENDE DEORURO S.A.</p>
-              </div>
-            </div>
+            )}
           </div>
         </div>
       )}
 
       {/* =================================================================== */}
-      {/* MODAL DISCRETO NUBE / DEMO (SIN ENSUCIAR LA PANTALLA PRINCIPAL)     */}
+      {/* MODAL DISCRETO NUBE / DEMO                                          */}
       {/* =================================================================== */}
       {showCloudModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
@@ -2090,7 +2551,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
             <div className="bg-[#001e47] text-white px-5 py-3.5 flex items-center justify-between border-b-2 border-amber-400">
               <div className="flex items-center gap-2">
                 <Database className="w-4 h-4 text-amber-300" />
-                <h3 className="text-xs font-black uppercase">Conexión con la Nube y Ejemplos</h3>
+                <h3 className="text-xs font-bold uppercase">Conexión con la Nube y Ejemplos</h3>
               </div>
               <button
                 type="button"
@@ -2114,7 +2575,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                     <button
                       type="button"
                       onClick={handleLoadDemoExamples}
-                      className="w-full flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 text-[#002f6c] py-2.5 px-4 rounded-xl font-black cursor-pointer"
+                      className="w-full flex items-center justify-center gap-2 bg-slate-100 hover:bg-slate-200 text-[#002f6c] py-2.5 px-4 rounded-xl font-bold cursor-pointer"
                     >
                       <Sparkles className="w-4 h-4 text-amber-600" />
                       <span>Cargar 3 ejemplos de demostración</span>
@@ -2122,7 +2583,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                     <button
                       type="button"
                       onClick={handleCopySql}
-                      className="w-full flex items-center justify-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white py-2.5 px-4 rounded-xl font-black cursor-pointer"
+                      className="w-full flex items-center justify-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white py-2.5 px-4 rounded-xl font-bold cursor-pointer"
                     >
                       <Copy className="w-4 h-4 text-amber-300" />
                       <span>Copiar SQL de activación para Supabase</span>
@@ -2135,7 +2596,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                     type="button"
                     onClick={() => void handleSyncLocalToSupabase()}
                     disabled={syncing}
-                    className="w-full flex items-center justify-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white py-2.5 px-4 rounded-xl font-black cursor-pointer"
+                    className="w-full flex items-center justify-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white py-2.5 px-4 rounded-xl font-bold cursor-pointer"
                   >
                     <RefreshCw className={`w-4 h-4 text-amber-300 ${syncing ? 'animate-spin' : ''}`} />
                     <span>{syncing ? 'Sincronizando...' : 'Subir registros locales a Supabase'}</span>
@@ -2155,9 +2616,10 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
             <div className="bg-[#001e47] text-white px-5 py-3.5 flex items-center justify-between gap-3 border-b-2 border-amber-400">
               <div className="min-w-0">
-                <p className="text-xs font-black truncate">{previewFile.attachment.name}</p>
+                <p className="text-xs font-bold truncate">{previewFile.attachment.name}</p>
                 <p className="text-[11px] text-blue-200 truncate">
-                  #{previewFile.doc.correlative_number} · {formatFriendlyLabel(previewFile.doc.doc_type)} ·{' '}
+                  #{previewFile.doc.correlative_number} ·{' '}
+                  {formatFriendlyLabel(previewFile.doc.doc_type)} ·{' '}
                   {formatFriendlyLabel(previewFile.doc.target_area)}
                 </p>
               </div>
@@ -2167,7 +2629,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                   download={previewFile.attachment.name}
                   target="_blank"
                   rel="noreferrer"
-                  className="flex items-center gap-1.5 bg-amber-400 hover:bg-amber-300 text-[#001e47] px-3 py-1.5 rounded-xl text-xs font-black"
+                  className="flex items-center gap-1.5 bg-amber-400 hover:bg-amber-300 text-[#001e47] px-3 py-1.5 rounded-xl text-xs font-bold"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Descargar</span>
@@ -2209,7 +2671,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                 return (
                   <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center max-w-md space-y-3 shadow-sm">
                     <FileIcon className="w-12 h-12 text-[#002f6c] mx-auto" />
-                    <h4 className="text-sm font-black text-slate-900">
+                    <h4 className="text-sm font-bold text-slate-900">
                       {previewFile.attachment.name}
                     </h4>
                     <p className="text-xs text-slate-600">
@@ -2221,7 +2683,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                       download={previewFile.attachment.name}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-2 bg-[#002f6c] text-white px-5 py-2.5 rounded-xl text-xs font-black"
+                      className="inline-flex items-center gap-2 bg-[#002f6c] text-white px-5 py-2.5 rounded-xl text-xs font-bold"
                     >
                       <Download className="w-4 h-4 text-amber-300" />
                       <span>Descargar Archivo</span>

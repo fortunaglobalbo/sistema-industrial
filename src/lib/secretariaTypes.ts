@@ -11,6 +11,9 @@ export interface SecretariaAttachment {
 
 export type SecretariaFlowDirection = 'ENTRADA' | 'SALIDA';
 export type SecretariaPriority = 'Normal' | 'Urgente' | 'Muy Urgente';
+export type SecretariaAreaColor = 'amber' | 'blue' | 'emerald' | 'purple' | 'slate';
+
+export const TAHOMA_FONT_FAMILY = 'Tahoma, Geneva, Verdana, sans-serif';
 
 export interface SecretariaDocument {
   id: string;
@@ -73,53 +76,244 @@ export const SECRETARIA_DOC_TYPES = [
   'OTRO',
 ] as const;
 
-export const SECRETARIA_SENDER_OPTIONS: { value: string; label: string }[] = [
-  { value: 'GERENCIA GENERAL', label: 'Gerencia General' },
-  { value: 'SUPERINTENDENCIA TÉCNICA', label: 'Superintendencia Técnica' },
-  { value: 'SUPERINTENDENCIA COMERCIAL', label: 'Superintendencia Comercial' },
-  { value: 'GERENCIA ADMINISTRATIVA Y FINANCIERA', label: 'Administración y Finanzas' },
-  { value: 'SEGURIDAD INDUSTRIAL Y SALUD OCUPACIONAL', label: 'Seguridad Industrial' },
-  { value: 'JEFATURA DE RECURSOS HUMANOS', label: 'Recursos Humanos (RRHH)' },
-  { value: 'ASESORÍA LEGAL', label: 'Asesoría Legal' },
-  { value: 'CONTABILIDAD Y FINANZAS', label: 'Contabilidad' },
-  { value: 'ADQUISICIONES Y CONTRATACIONES', label: 'Adquisiciones' },
-  { value: 'ENDE CORPORACIÓN', label: 'ENDE Corporación' },
-  { value: 'AUTORIDAD / REGULADOR (AETN / MINISTERIO)', label: 'Autoridad / Regulador (AETN)' },
-  { value: 'INSTITUCIÓN EXTERNA / PROVEEDOR / USUARIO', label: 'Externo (Proveedor / Usuario / Institución)' },
+export interface SecretariaAreaGroup {
+  id: string;
+  groupLabel: string;
+  shortGroup: string;
+  color: SecretariaAreaColor;
+  options: { value: string; label: string }[];
+}
+
+export const SECRETARIA_AREA_GROUPS: SecretariaAreaGroup[] = [
+  {
+    id: 'gerencia',
+    groupLabel: 'Gerencia General (Amarillo)',
+    shortGroup: 'Gerencia',
+    color: 'amber',
+    options: [
+      { value: 'GERENCIA GENERAL', label: 'Gerencia General' },
+      { value: 'SEGURIDAD INDUSTRIAL Y SALUD OCUPACIONAL', label: 'Seguridad Industrial' },
+      { value: 'SISTEMAS / TI', label: 'IT (Sistemas)' },
+      { value: 'COMUNICACIÓN Y ACCIÓN EXTERIOR', label: 'Comunicación' },
+      { value: 'SEGURO DELEGADO', label: 'Seguro Delegado' },
+      { value: 'ASESORÍA LEGAL', label: 'Legal' },
+      { value: 'TRANSPARENCIA / CALIDAD REGULATORIA', label: 'Transparencia' },
+    ],
+  },
+  {
+    id: 'distribucion',
+    groupLabel: 'Distribución / Superintendencia Técnica (Azul)',
+    shortGroup: 'Distribución / Técnica',
+    color: 'blue',
+    options: [
+      { value: 'SUPERINTENDENCIA TÉCNICA', label: 'Superintendencia Técnica / Distribución' },
+      { value: 'MANTENIMIENTO URBANO', label: 'Mantenimiento Urbano' },
+      { value: 'MANTENIMIENTO RURAL', label: 'Mantenimiento Rural' },
+      { value: 'GESTIÓN DE ACTIVOS', label: 'Gestión de Activos' },
+      { value: 'LÍNEAS A.T.', label: 'Líneas A.T.' },
+      { value: 'INGENIERÍA Y DESARROLLO', label: 'Ingeniería y Desarrollo' },
+      { value: 'SUBESTACIONES', label: 'Subestaciones' },
+      { value: 'CENTRO DE CONTROL DEL SISTEMA (SCADA)', label: 'Centro de Control (SCADA)' },
+    ],
+  },
+  {
+    id: 'comercial',
+    groupLabel: 'Superintendencia Comercial (Verde)',
+    shortGroup: 'Comercial',
+    color: 'emerald',
+    options: [
+      { value: 'SUPERINTENDENCIA COMERCIAL', label: 'Superintendencia Comercial' },
+      { value: 'ODECO', label: 'ODECO' },
+      { value: 'MEDIDORES', label: 'Medidores' },
+    ],
+  },
+  {
+    id: 'adm_finanzas',
+    groupLabel: 'Superintendencia de Administración y Finanzas (Violeta)',
+    shortGroup: 'Adm. y Finanzas',
+    color: 'purple',
+    options: [
+      {
+        value: 'SUPERINTENDENCIA DE ADMINISTRACIÓN Y FINANZAS',
+        label: 'Superintendencia de Administración y Finanzas',
+      },
+      { value: 'CONTABILIDAD', label: 'Contabilidad' },
+      { value: 'ADQUISICIONES', label: 'Adquisiciones' },
+      { value: 'ALMACÉN', label: 'Almacén' },
+      { value: 'RECURSOS HUMANOS (RRHH)', label: 'Recursos Humanos (RRHH)' },
+      { value: 'SERVICIOS GENERALES', label: 'Servicios Generales' },
+    ],
+  },
+  {
+    id: 'externos',
+    groupLabel: 'Externos / Otras Entidades',
+    shortGroup: 'Externo',
+    color: 'slate',
+    options: [
+      { value: 'ENDE CORPORACIÓN', label: 'ENDE Corporación' },
+      { value: 'AUTORIDAD / REGULADOR (AETN / MINISTERIO)', label: 'Autoridad / Regulador (AETN)' },
+      {
+        value: 'INSTITUCIÓN EXTERNA / PROVEEDOR / USUARIO',
+        label: 'Externo (Proveedor / Usuario / Institución)',
+      },
+    ],
+  },
 ];
 
-export const SECRETARIA_AREA_OPTIONS: { value: string; label: string }[] = [
-  { value: 'GERENCIA GENERAL', label: 'Gerencia General' },
-  { value: 'SUPERINTENDENCIA TÉCNICA', label: 'Superintendencia Técnica' },
-  { value: 'SUPERINTENDENCIA COMERCIAL', label: 'Superintendencia Comercial' },
-  { value: 'ADMINISTRACIÓN Y FINANZAS', label: 'Administración y Finanzas' },
-  { value: 'SEGURIDAD INDUSTRIAL Y SALUD OCUPACIONAL', label: 'Seguridad Industrial' },
-  { value: 'RECURSOS HUMANOS (RRHH)', label: 'Recursos Humanos (RRHH)' },
-  { value: 'ASESORÍA LEGAL', label: 'Asesoría Legal' },
-  { value: 'CONTABILIDAD', label: 'Contabilidad' },
-  { value: 'ADQUISICIONES', label: 'Adquisiciones' },
-  { value: 'ALMACÉN', label: 'Almacén' },
-  { value: 'DISTRIBUCIÓN', label: 'Distribución' },
-  { value: 'MANTENIMIENTO URBANO', label: 'Mantenimiento Urbano' },
-  { value: 'SUBESTACIONES', label: 'Subestaciones' },
-  { value: 'LÍNEAS A.T.', label: 'Líneas A.T.' },
-  { value: 'ÁREA RURAL (CHALLAPATA / UYUNI / CAMARGO / QAQACHACA)', label: 'Área Rural' },
-  { value: 'CENTRO DE CONTROL DEL SISTEMA (SCADA)', label: 'Centro de Control (SCADA)' },
-  { value: 'LABORATORIO / MEDIDORES', label: 'Laboratorio / Medidores' },
-  { value: 'SISTEMAS / TI', label: 'Sistemas / TI' },
-  { value: 'COMUNICACIÓN Y ACCIÓN EXTERIOR', label: 'Comunicación' },
-  { value: 'TRANSPARENCIA / CALIDAD REGULATORIA', label: 'Transparencia' },
-  { value: 'SERVICIOS GENERALES', label: 'Servicios Generales' },
-];
+export const SECRETARIA_SENDER_OPTIONS: { value: string; label: string }[] =
+  SECRETARIA_AREA_GROUPS.flatMap((g) => g.options);
+
+export const SECRETARIA_AREA_OPTIONS: { value: string; label: string }[] =
+  SECRETARIA_AREA_GROUPS.flatMap((g) => g.options);
+
+const LEGACY_AREA_MAP: Record<string, { label: string; color: SecretariaAreaColor; shortGroup: string }> = {
+  'GERENCIA ADMINISTRATIVA Y FINANCIERA': {
+    label: 'Superintendencia de Administración y Finanzas',
+    color: 'purple',
+    shortGroup: 'Adm. y Finanzas',
+  },
+  'ADMINISTRACIÓN Y FINANZAS': {
+    label: 'Superintendencia de Administración y Finanzas',
+    color: 'purple',
+    shortGroup: 'Adm. y Finanzas',
+  },
+  'JEFATURA DE RECURSOS HUMANOS': {
+    label: 'Recursos Humanos (RRHH)',
+    color: 'purple',
+    shortGroup: 'Adm. y Finanzas',
+  },
+  'CONTABILIDAD Y FINANZAS': {
+    label: 'Contabilidad',
+    color: 'purple',
+    shortGroup: 'Adm. y Finanzas',
+  },
+  'ADQUISICIONES Y CONTRATACIONES': {
+    label: 'Adquisiciones',
+    color: 'purple',
+    shortGroup: 'Adm. y Finanzas',
+  },
+  'DISTRIBUCIÓN': {
+    label: 'Superintendencia Técnica / Distribución',
+    color: 'blue',
+    shortGroup: 'Distribución / Técnica',
+  },
+  'ÁREA RURAL (CHALLAPATA / UYUNI / CAMARGO / QAQACHACA)': {
+    label: 'Mantenimiento Rural',
+    color: 'blue',
+    shortGroup: 'Distribución / Técnica',
+  },
+  'LABORATORIO / MEDIDORES': {
+    label: 'Medidores',
+    color: 'emerald',
+    shortGroup: 'Comercial',
+  },
+};
+
+const COLOR_STYLES: Record<
+  SecretariaAreaColor,
+  { badgeClass: string; dotClass: string; selectClass: string }
+> = {
+  amber: {
+    badgeClass: 'bg-amber-100 text-amber-950 border-amber-400',
+    dotClass: 'bg-amber-500',
+    selectClass: 'border-amber-400 bg-amber-50/50 text-amber-950',
+  },
+  blue: {
+    badgeClass: 'bg-blue-100 text-blue-950 border-blue-400',
+    dotClass: 'bg-blue-600',
+    selectClass: 'border-blue-400 bg-blue-50/50 text-blue-950',
+  },
+  emerald: {
+    badgeClass: 'bg-emerald-100 text-emerald-950 border-emerald-400',
+    dotClass: 'bg-emerald-600',
+    selectClass: 'border-emerald-400 bg-emerald-50/50 text-emerald-950',
+  },
+  purple: {
+    badgeClass: 'bg-purple-100 text-purple-950 border-purple-400',
+    dotClass: 'bg-purple-600',
+    selectClass: 'border-purple-400 bg-purple-50/50 text-purple-950',
+  },
+  slate: {
+    badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
+    dotClass: 'bg-slate-500',
+    selectClass: 'border-slate-300 bg-slate-50 text-slate-800',
+  },
+};
+
+export function getAreaColorTheme(raw: string): {
+  label: string;
+  shortGroup: string;
+  color: SecretariaAreaColor;
+  badgeClass: string;
+  dotClass: string;
+  selectClass: string;
+} {
+  const clean = (raw || '').trim();
+  if (!clean) {
+    return {
+      label: '',
+      shortGroup: 'Otro',
+      color: 'slate',
+      ...COLOR_STYLES.slate,
+    };
+  }
+  const upper = clean.toUpperCase();
+
+  for (const group of SECRETARIA_AREA_GROUPS) {
+    const found = group.options.find((opt) => opt.value === upper);
+    if (found) {
+      return {
+        label: found.label,
+        shortGroup: group.shortGroup,
+        color: group.color,
+        ...COLOR_STYLES[group.color],
+      };
+    }
+  }
+
+  if (LEGACY_AREA_MAP[upper]) {
+    const leg = LEGACY_AREA_MAP[upper];
+    return {
+      label: leg.label,
+      shortGroup: leg.shortGroup,
+      color: leg.color,
+      ...COLOR_STYLES[leg.color],
+    };
+  }
+
+  // Heurística por palabra clave para textos personalizados
+  let guessedColor: SecretariaAreaColor = 'slate';
+  let guessedGroup = 'Otro';
+  if (/COMERCIAL|ODECO|MEDIDOR/.test(upper)) {
+    guessedColor = 'emerald';
+    guessedGroup = 'Comercial';
+  } else if (/DISTRIBUCI|MANTENIMIENTO|RURAL|URBANO|ACTIVOS|LINEA|LÍNEA|INGENIER|SUBESTACI|SCADA|TECNIC|TÉCNIC/.test(upper)) {
+    guessedColor = 'blue';
+    guessedGroup = 'Distribución / Técnica';
+  } else if (/ADMINISTRA|FINANZ|CONTAB|ADQUISICI|ALMAC|RECURSOS HUMANOS|RRHH|SERVICIOS GENERALES/.test(upper)) {
+    guessedColor = 'purple';
+    guessedGroup = 'Adm. y Finanzas';
+  } else if (/GERENCIA|SEGURIDAD INDUSTRIAL|SISTEMAS|\bIT\b|COMUNICAC|SEGURO DELEGADO|LEGAL|TRANSPARENCIA/.test(upper)) {
+    guessedColor = 'amber';
+    guessedGroup = 'Gerencia';
+  }
+
+  const pretty = clean
+    .toLowerCase()
+    .replace(/(^|\s)\S/g, (ch) => ch.toUpperCase());
+
+  return {
+    label: pretty,
+    shortGroup: guessedGroup,
+    color: guessedColor,
+    ...COLOR_STYLES[guessedColor],
+  };
+}
 
 export function formatFriendlyLabel(raw: string): string {
   const clean = (raw || '').trim();
   if (!clean) return '';
   const upper = clean.toUpperCase();
-  const match =
-    SECRETARIA_SENDER_OPTIONS.find((o) => o.value === upper) ||
-    SECRETARIA_AREA_OPTIONS.find((o) => o.value === upper);
-  if (match) return match.label;
 
   const docLabels: Record<string, string> = {
     NOTA: 'Nota',
@@ -132,49 +326,12 @@ export function formatFriendlyLabel(raw: string): string {
   };
   if (docLabels[upper]) return docLabels[upper];
 
-  return clean
-    .toLowerCase()
-    .replace(/(^|\s)\S/g, (ch) => ch.toUpperCase());
+  const theme = getAreaColorTheme(clean);
+  return theme.label || clean;
 }
 
-export const SECRETARIA_SENDER_UNITS = [
-  'GERENCIA GENERAL',
-  'SUPERINTENDENCIA TÉCNICA',
-  'SUPERINTENDENCIA COMERCIAL',
-  'GERENCIA ADMINISTRATIVA Y FINANCIERA',
-  'SEGURIDAD INDUSTRIAL Y SALUD OCUPACIONAL',
-  'JEFATURA DE RECURSOS HUMANOS',
-  'ASESORÍA LEGAL',
-  'CONTABILIDAD Y FINANZAS',
-  'ADQUISICIONES Y CONTRATACIONES',
-  'ENDE CORPORACIÓN',
-  'AUTORIDAD / REGULADOR (AETN / MINISTERIO)',
-  'INSTITUCIÓN EXTERNA / PROVEEDOR / USUARIO',
-] as const;
-
-export const SECRETARIA_TARGET_AREAS = [
-  'GERENCIA GENERAL',
-  'SUPERINTENDENCIA TÉCNICA',
-  'SUPERINTENDENCIA COMERCIAL',
-  'ADMINISTRACIÓN Y FINANZAS',
-  'SEGURIDAD INDUSTRIAL Y SALUD OCUPACIONAL',
-  'RECURSOS HUMANOS (RRHH)',
-  'ASESORÍA LEGAL',
-  'CONTABILIDAD',
-  'ADQUISICIONES',
-  'ALMACÉN',
-  'DISTRIBUCIÓN',
-  'MANTENIMIENTO URBANO',
-  'SUBESTACIONES',
-  'LÍNEAS A.T.',
-  'ÁREA RURAL (CHALLAPATA / UYUNI / CAMARGO / QAQACHACA)',
-  'CENTRO DE CONTROL DEL SISTEMA (SCADA)',
-  'LABORATORIO / MEDIDORES',
-  'SISTEMAS / TI',
-  'COMUNICACIÓN Y ACCIÓN EXTERIOR',
-  'TRANSPARENCIA / CALIDAD REGULATORIA',
-  'SERVICIOS GENERALES',
-] as const;
+export const SECRETARIA_SENDER_UNITS = SECRETARIA_SENDER_OPTIONS.map((o) => o.value);
+export const SECRETARIA_TARGET_AREAS = SECRETARIA_AREA_OPTIONS.map((o) => o.value);
 
 export const SECRETARIA_STATUS_OPTIONS = [
   'Recibido',

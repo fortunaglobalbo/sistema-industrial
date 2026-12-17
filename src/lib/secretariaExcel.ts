@@ -37,7 +37,7 @@ export async function downloadSecretariaExcel(
   sheet.mergeCells('B1:N1');
   const titleCell = sheet.getCell('B1');
   titleCell.value = 'ENDE DEORURO S.A. · LIBRO DIGITAL DE CORRESPONDENCIA Y ARCHIVOS — SECRETARÍA';
-  titleCell.font = { bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
+  titleCell.font = { name: 'Tahoma', bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
   titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
 
   sheet.mergeCells('A2:N2');
@@ -45,7 +45,7 @@ export async function downloadSecretariaExcel(
   subCell.value =
     subtitle ||
     `REPORTE GENERADO EL ${new Date().toLocaleDateString('es-BO')} · TOTAL REGISTROS: ${records.length}`;
-  subCell.font = { bold: true, size: 10, color: { argb: 'FF002F6C' } };
+  subCell.font = { name: 'Tahoma', bold: true, size: 10, color: { argb: 'FF002F6C' } };
   subCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
   subCell.alignment = { vertical: 'middle', horizontal: 'left' };
   sheet.getRow(2).height = 24;
@@ -53,7 +53,7 @@ export async function downloadSecretariaExcel(
   sheet.mergeCells('A3:N3');
   sheet.getCell('A3').value =
     'Control oficial de recepción, derivación por área, clasificación documental (Nota / Carta / Informe) y repositorio digital.';
-  sheet.getCell('A3').font = { italic: true, size: 9, color: { argb: 'FF475569' } };
+  sheet.getCell('A3').font = { name: 'Tahoma', italic: true, size: 9, color: { argb: 'FF475569' } };
   sheet.getRow(3).height = 18;
 
   sheet.addRow([]);
@@ -77,7 +77,7 @@ export async function downloadSecretariaExcel(
   headerRow.height = 28;
   headerRow.eachCell((cell) => {
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF002F6C' } };
-    cell.font = { bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
+    cell.font = { name: 'Tahoma', bold: true, size: 10, color: { argb: 'FFFFFFFF' } };
     cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
     cell.border = {
       top: { style: 'thin', color: { argb: 'FF001E47' } },
@@ -120,9 +120,19 @@ export async function downloadSecretariaExcel(
     row.height = Math.max(24, 16 + doc.attachments.length * 14);
     const bgHex = idx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
 
+    const isUrgent = doc.priority === 'Urgente' || doc.priority === 'Muy Urgente';
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgHex } };
-      cell.font = { size: 9, color: { argb: 'FF0F172A' }, bold: colNumber === 1 || colNumber === 5 };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: colNumber === 11 && isUrgent ? 'FFFEE2E2' : bgHex },
+      };
+      cell.font = {
+        name: 'Tahoma',
+        size: 9,
+        color: { argb: colNumber === 11 && isUrgent ? 'FFB91C1C' : 'FF0F172A' },
+        bold: colNumber === 1 || colNumber === 5 || (colNumber === 11 && isUrgent),
+      };
       cell.alignment = {
         vertical: 'middle',
         horizontal: colNumber <= 5 || colNumber === 10 || colNumber === 11 || colNumber === 12 ? 'center' : 'left',
