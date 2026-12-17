@@ -5,6 +5,7 @@ import {
   SecretariaAttachment,
   SecretariaDocument,
   SecretariaDocumentInput,
+  cleanAiSummaryText,
 } from '@/lib/secretariaTypes';
 
 function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
@@ -27,7 +28,9 @@ function normalizeAttachments(raw: unknown): SecretariaAttachment[] {
       mimeType: String(item.mimeType || 'application/octet-stream'),
       sizeBytes: Number(item.sizeBytes || 0),
       uploadedAt: String(item.uploadedAt || new Date().toISOString()),
-      ...(item.aiSummary ? { aiSummary: String(item.aiSummary).slice(0, 2500) } : {}),
+      ...(item.aiSummary
+        ? { aiSummary: cleanAiSummaryText(String(item.aiSummary)).slice(0, 2500) }
+        : {}),
       ...(item.aiGeneratedAt ? { aiGeneratedAt: String(item.aiGeneratedAt) } : {}),
       ...(item.aiModel ? { aiModel: String(item.aiModel).slice(0, 100) } : {}),
     }))

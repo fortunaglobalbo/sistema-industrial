@@ -57,10 +57,12 @@ import {
   SECRETARIA_SQL_MIGRATION,
   SECRETARIA_STATUS_OPTIONS,
   TAHOMA_FONT_FAMILY,
+  cleanAiSummaryText,
   formatFileSize,
   formatFriendlyLabel,
   getAreaColorTheme,
   getFileKind,
+  splitAiSummaryBullets,
 } from '@/lib/secretariaTypes';
 import { downloadSecretariaExcel } from '@/lib/secretariaExcel';
 
@@ -590,13 +592,14 @@ export default function ModuloSecretaria({
       return;
     }
 
+    const cleanedSummary = cleanAiSummaryText(res.summary);
     const generatedAt = new Date().toISOString();
     setAttachments((prev) =>
       prev.map((item) =>
         item.id === att.id
           ? {
               ...item,
-              aiSummary: res.summary,
+              aiSummary: cleanedSummary,
               aiGeneratedAt: generatedAt,
               aiModel: res.model || 'claude-haiku-5-5',
             }
@@ -888,9 +891,10 @@ export default function ModuloSecretaria({
       return;
     }
 
+    const cleanedSummary = cleanAiSummaryText(res.summary);
     const enrichedAtt: SecretariaAttachment = {
       ...att,
-      aiSummary: res.summary,
+      aiSummary: cleanedSummary,
       aiGeneratedAt: new Date().toISOString(),
       aiModel: res.model || 'claude-haiku-5-5',
     };
@@ -1451,6 +1455,7 @@ export default function ModuloSecretaria({
                   {attachments.map((att) => {
                     const isSummarizing = Boolean(summarizingIds[att.id]);
                     const aiErr = aiFormErrors[att.id];
+                    const bullets = splitAiSummaryBullets(att.aiSummary);
                     return (
                       <div
                         key={att.id}
@@ -1466,26 +1471,21 @@ export default function ModuloSecretaria({
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              disabled={isSummarizing}
-                              onClick={() => void summarizeFormAttachment(att)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-100 hover:bg-purple-200 text-purple-900 border border-purple-300 text-[11px] font-bold cursor-pointer disabled:opacity-60"
-                              title="Generar o actualizar resumen con IA"
-                            >
-                              {isSummarizing ? (
+                            {isSummarizing ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-100 text-purple-900 border border-purple-300 text-[11px] font-bold">
                                 <RefreshCw className="w-3 h-3 animate-spin text-purple-700" />
-                              ) : (
-                                <Sparkles className="w-3 h-3 text-purple-700" />
-                              )}
-                              <span>
-                                {isSummarizing
-                                  ? 'Resumiendo con IA...'
-                                  : att.aiSummary
-                                  ? 'Actualizar IA'
-                                  : 'Resumen IA'}
+                                <span>Resumiendo con IA...</span>
                               </span>
-                            </button>
+                            ) : !bullets.length ? (
+                              <button
+                                type="button"
+                                onClick={() => void summarizeFormAttachment(att)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-100 hover:bg-purple-200 text-purple-900 border border-purple-300 text-[11px] font-bold cursor-pointer"
+                              >
+                                <Sparkles className="w-3 h-3 text-purple-700" />
+                                <span>Generar Resumen IA</span>
+                              </button>
+                            ) : null}
 
                             <a
                               href={att.url}
@@ -1509,17 +1509,26 @@ export default function ModuloSecretaria({
                           </div>
                         </div>
 
-                        {att.aiSummary && (
-                          <div className="bg-white border border-purple-200 rounded-xl p-2.5 text-[11px] text-slate-800 space-y-1 shadow-xs">
-                            <div className="flex items-center gap-1.5 text-[10px] font-bold text-purple-800 uppercase">
-                              <Sparkles className="w-3 h-3 text-amber-500" />
-                              <span>Resumen IA del documento</span>
+                        {bullets.length > 0 && (
+                          <div className="bg-white border border-purple-200 rounded-xl p-2.5 text-[11px] text-slate-800 space-y-1.5 shadow-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-purple-800 uppercase">
+                                <Sparkles className="w-3 h-3 text-amber-500" />
+                                <span>Resumen IA guardado</span>
+                              </span>
                             </div>
-                            <p className="whitespace-pre-line leading-relaxed">{att.aiSummary}</p>
+                            <ul className="space-y-1">
+                              {bullets.map((line, idx) => (
+                                <li key={idx} className="flex items-start gap-1.5 leading-snug">
+                                  <span className="text-purple-700 font-bold select-none">•</span>
+                                  <span>{line}</span>
+                                </li>
+                              ))}
+                            </ul>
                           </div>
                         )}
 
-                        {!att.aiSummary && aiErr && !isSummarizing && (
+                        {bullets.length === 0 && aiErr && !isSummarizing && (
                           <p className="text-[10px] text-amber-800 font-semibold">
                             Archivo listo. ({aiErr})
                           </p>
@@ -1901,13 +1910,22 @@ export default function ModuloSecretaria({
                 )}
                 <button
                   type="submit"
-                  disabled={isSubmitting || uploadingFiles}
+                  disabled={
+                    isSubmitting ||
+                    uploadingFiles ||
+                    attachments.some((a) => Boolean(summarizingIds[a.id]))
+                  }
                   className="flex-1 sm:flex-initial flex items-center justify-center gap-2 bg-gradient-to-r from-[#001e47] via-[#002f6c] to-[#004b93] hover:from-[#002f6c] hover:to-[#003876] disabled:opacity-50 text-white px-6 py-3 rounded-xl text-xs font-bold shadow-lg border border-amber-400/60 transition cursor-pointer"
                 >
                   {isSubmitting ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin text-amber-300" />
                       <span>Guardando...</span>
+                    </>
+                  ) : attachments.some((a) => Boolean(summarizingIds[a.id])) ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin text-amber-300" />
+                      <span>Guardando resumen IA...</span>
                     </>
                   ) : (
                     <>
@@ -2155,14 +2173,13 @@ export default function ModuloSecretaria({
                             </div>
                           </td>
 
-                          {/* COLUMNA 4: ARCHIVO + RESUMEN IA A LADO */}
-                          <td className="p-3">
+                          {/* COLUMNA 4: ARCHIVO + RESUMEN IA VISIBLE AUTOMÁTICAMENTE */}
+                          <td className="p-3 min-w-[290px] max-w-[380px]">
                             {doc.attachments.length > 0 ? (
-                              <div className="space-y-2">
+                              <div className="space-y-2.5">
                                 {doc.attachments.map((att) => {
                                   const isSummarizing = Boolean(summarizingIds[att.id]);
-                                  const isExpanded = Boolean(expandedSummaries[att.id]);
-                                  const hasSummary = Boolean(att.aiSummary);
+                                  const bullets = splitAiSummaryBullets(att.aiSummary);
 
                                   return (
                                     <div key={att.id} className="space-y-1.5">
@@ -2177,35 +2194,6 @@ export default function ModuloSecretaria({
                                           <span>Ver archivo</span>
                                         </button>
 
-                                        <button
-                                          type="button"
-                                          disabled={isSummarizing}
-                                          onClick={() =>
-                                            handleToggleOrGenerateSummary(doc, att, false)
-                                          }
-                                          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer disabled:opacity-60 ${
-                                            isExpanded && hasSummary
-                                              ? 'bg-purple-700 text-white border-purple-800 shadow-xs'
-                                              : hasSummary
-                                              ? 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-300'
-                                              : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
-                                          }`}
-                                          title={
-                                            hasSummary
-                                              ? 'Ver u ocultar resumen generado por IA'
-                                              : 'Generar resumen rápido con IA sin abrir el archivo'
-                                          }
-                                        >
-                                          {isSummarizing ? (
-                                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                          ) : (
-                                            <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                                          )}
-                                          <span>
-                                            {isSummarizing ? 'Resumiendo...' : 'Resumen IA'}
-                                          </span>
-                                        </button>
-
                                         <a
                                           href={att.url}
                                           download={att.name}
@@ -2216,45 +2204,69 @@ export default function ModuloSecretaria({
                                         >
                                           <Download className="w-3.5 h-3.5" />
                                         </a>
+
+                                        {/* Solo mostrar botón si aún NO tiene resumen guardado */}
+                                        {bullets.length === 0 && (
+                                          <button
+                                            type="button"
+                                            disabled={isSummarizing}
+                                            onClick={() =>
+                                              handleToggleOrGenerateSummary(doc, att, true)
+                                            }
+                                            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-300 transition cursor-pointer disabled:opacity-60"
+                                            title="Generar y guardar resumen con IA una sola vez"
+                                          >
+                                            {isSummarizing ? (
+                                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                            ) : (
+                                              <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                            )}
+                                            <span>
+                                              {isSummarizing
+                                                ? 'Generando resumen...'
+                                                : 'Generar Resumen IA'}
+                                            </span>
+                                          </button>
+                                        )}
                                       </div>
 
-                                      {isExpanded && att.aiSummary && (
-                                        <div className="bg-purple-50/80 border border-purple-200 rounded-xl p-2.5 text-[11px] text-slate-800 space-y-1 shadow-xs max-w-sm">
+                                      {/* Resumen IA siempre visible una vez guardado */}
+                                      {bullets.length > 0 && (
+                                        <div className="bg-purple-50/75 border border-purple-200 rounded-xl p-2.5 text-[11px] text-slate-800 space-y-1 shadow-xs">
                                           <div className="flex items-center justify-between gap-2">
                                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-purple-900 uppercase">
                                               <Sparkles className="w-3 h-3 text-amber-500" />
                                               <span>Resumen IA</span>
                                             </span>
-                                            <div className="flex items-center gap-1">
-                                              <button
-                                                type="button"
-                                                disabled={isSummarizing}
-                                                onClick={() =>
-                                                  handleToggleOrGenerateSummary(doc, att, true)
-                                                }
-                                                className="text-[10px] font-bold text-purple-700 hover:underline cursor-pointer"
-                                                title="Volver a generar resumen"
-                                              >
-                                                Actualizar
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={() =>
-                                                  setExpandedSummaries((prev) => ({
-                                                    ...prev,
-                                                    [att.id]: false,
-                                                  }))
-                                                }
-                                                className="text-slate-400 hover:text-slate-700 cursor-pointer"
-                                                title="Cerrar resumen"
-                                              >
-                                                <X className="w-3.5 h-3.5" />
-                                              </button>
-                                            </div>
+                                            <button
+                                              type="button"
+                                              disabled={isSummarizing}
+                                              onClick={() =>
+                                                handleToggleOrGenerateSummary(doc, att, true)
+                                              }
+                                              className="text-purple-500 hover:text-purple-800 p-0.5 rounded cursor-pointer disabled:opacity-50"
+                                              title="Regenerar resumen IA"
+                                            >
+                                              <RefreshCw
+                                                className={`w-3 h-3 ${
+                                                  isSummarizing ? 'animate-spin' : ''
+                                                }`}
+                                              />
+                                            </button>
                                           </div>
-                                          <p className="whitespace-pre-line leading-relaxed">
-                                            {att.aiSummary}
-                                          </p>
+                                          <ul className="space-y-1">
+                                            {bullets.map((line, idx) => (
+                                              <li
+                                                key={idx}
+                                                className="flex items-start gap-1.5 leading-snug"
+                                              >
+                                                <span className="text-purple-700 font-bold select-none">
+                                                  •
+                                                </span>
+                                                <span>{line}</span>
+                                              </li>
+                                            ))}
+                                          </ul>
                                         </div>
                                       )}
                                     </div>
@@ -3043,12 +3055,19 @@ export default function ModuloSecretaria({
               </div>
             </div>
 
-            {previewFile.attachment.aiSummary && (
-              <div className="bg-purple-50 border-b border-purple-200 px-5 py-2.5 text-xs text-slate-800">
-                <span className="font-bold text-purple-900 inline-flex items-center gap-1 mr-2">
+            {splitAiSummaryBullets(previewFile.attachment.aiSummary).length > 0 && (
+              <div className="bg-purple-50 border-b border-purple-200 px-5 py-2.5 text-xs text-slate-800 space-y-1">
+                <span className="font-bold text-purple-900 inline-flex items-center gap-1">
                   <Sparkles className="w-3.5 h-3.5 text-amber-500" /> Resumen IA:
                 </span>
-                <span className="whitespace-pre-line">{previewFile.attachment.aiSummary}</span>
+                <ul className="space-y-0.5">
+                  {splitAiSummaryBullets(previewFile.attachment.aiSummary).map((line, idx) => (
+                    <li key={idx} className="flex items-start gap-1.5">
+                      <span className="text-purple-700 font-bold">•</span>
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 

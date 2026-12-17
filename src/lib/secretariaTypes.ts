@@ -370,6 +370,99 @@ export function getFileKind(mimeType?: string, fileName?: string): 'pdf' | 'imag
   return 'other';
 }
 
+/**
+ * Limpia cualquier respuesta o resumen de IA eliminando llaves JSON, escapes \n,
+ * comillas sobrantes, bloques markdown y fragmentos truncados al final.
+ */
+export function cleanAiSummaryText(raw?: string | null): string {
+  if (!raw) return '';
+  let text = String(raw).trim();
+  if (!text) return '';
+
+  // Quitar bloques ```json ... ```
+  text = text.replace(/^```(?:json|text|markdown)?\s*/i, '').replace(/\s*```$/i, '').trim();
+
+  let wasTruncatedJson = false;
+
+  // Caso 1: JSON válido completo {"summary": "..."}
+  if (text.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed.summary === 'string') {
+        text = parsed.summary;
+      }
+    } catch {
+      // Caso 2: JSON truncado o con saltos sin escapar: {"summary":"• ...
+      if (!text.endsWith('}')) {
+        wasTruncatedJson = true;
+      }
+      const match = text.match(/^\{\s*"summary"\s*:\s*"([\s\S]*)$/);
+      if (match) {
+        let inner = match[1];
+        // Cortar si alcanzó las siguientes propiedades del JSON
+        const nextFieldIdx = inner.search(/"\s*,\s*"suggested(?:Subject|Cite|DocType)"\s*:/);
+        if (nextFieldIdx >= 0) {
+          inner = inner.slice(0, nextFieldIdx);
+          wasTruncatedJson = false;
+        } else {
+          inner = inner.replace(/"\s*\}\s*$/, '');
+        }
+        text = inner;
+      }
+    }
+  }
+
+  // Decodificar secuencias escapadas literales (\n, \t, \", \uXXXX)
+  text = text
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '')
+    .replace(/\\t/g, ' ')
+    .replace(/\\"/g, '"')
+    .replace(/\\\\/g, '\\');
+
+  // Limpiar restos de llaves o prefijos si quedaron
+  text = text
+    .replace(/^\{\s*"?summary"?\s*:\s*"?/i, '')
+    .replace(/"?\s*,\s*"?suggested[A-Za-z]+"?\s*:[\s\S]*$/i, '')
+    .replace(/"\s*\}\s*$/, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFD]/g, '');
+
+  // Si provenía de un JSON truncado a mitad de palabra/frase, recortar hasta la última oración completa
+  if (wasTruncatedJson && !/[.!?)]$/.test(text.trim())) {
+    const lastPeriod = Math.max(text.lastIndexOf('. '), text.lastIndexOf('.\n'), text.lastIndexOf('.'));
+    if (lastPeriod > 30) {
+      text = text.slice(0, lastPeriod + 1);
+    }
+  }
+
+  // Separar viñetas pegadas en la misma línea y normalizar cada línea
+  const rawLines = text
+    .replace(/\s*[•●▪]\s+/g, '\n• ')
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^[\s•●▪\-*]+/, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim()
+    )
+    .filter((line) => line.length > 1);
+
+  if (rawLines.length === 0) return '';
+  return rawLines.map((line) => `• ${line}`).join('\n');
+}
+
+export function splitAiSummaryBullets(raw?: string | null): string[] {
+  const cleaned = cleanAiSummaryText(raw);
+  if (!cleaned) return [];
+  return cleaned
+    .split('\n')
+    .map((line) => line.replace(/^•\s*/, '').trim())
+    .filter(Boolean);
+}
+
 export const SECRETARIA_SQL_MIGRATION = `-- Ejecutar en Supabase SQL Editor para activar el Módulo de Secretaría
 begin;
 

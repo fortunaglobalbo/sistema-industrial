@@ -1,4 +1,4 @@
-import type { SecretariaDocument } from './secretariaTypes';
+import { cleanAiSummaryText, type SecretariaDocument } from './secretariaTypes';
 
 export async function downloadSecretariaExcel(
   records: SecretariaDocument[],
@@ -98,10 +98,10 @@ export async function downloadSecretariaExcel(
       doc.attachments.length > 0
         ? `${doc.attachments.length} archivo(s):\n` +
           doc.attachments
-            .map(
-              (a) =>
-                `${a.name}${a.aiSummary ? `\nResumen IA: ${a.aiSummary.replace(/\n+/g, ' ')}` : ''}`
-            )
+            .map((a) => {
+              const cleaned = cleanAiSummaryText(a.aiSummary);
+              return `${a.name}${cleaned ? `\nResumen IA: ${cleaned.replace(/\n+/g, ' ')}` : ''}`;
+            })
             .join('\n\n')
         : 'Pendiente de digitalizar';
 
