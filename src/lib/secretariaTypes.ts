@@ -15,6 +15,58 @@ export interface SecretariaAttachment {
 export type SecretariaFlowDirection = 'ENTRADA' | 'SALIDA';
 export type SecretariaPriority = 'Normal' | 'Urgente' | 'Muy Urgente';
 export type SecretariaAreaColor = 'amber' | 'blue' | 'emerald' | 'purple' | 'slate';
+export type SecretariaDeskId = 'SECRETARIA_1010' | 'SECRETARIA_1515';
+
+export interface SecretariaDeskConfig {
+  id: SecretariaDeskId;
+  pin: string;
+  title: string;
+  badge: string;
+  dbOffset: number;
+  storagePrefix: string;
+  legacyAliases: string[];
+}
+
+export const SECRETARIA_DESKS: Record<SecretariaDeskId, SecretariaDeskConfig> = {
+  SECRETARIA_1010: {
+    id: 'SECRETARIA_1010',
+    pin: '1010',
+    title: 'Secretaría 1',
+    badge: 'Bandeja 1',
+    dbOffset: 0,
+    storagePrefix: 'sec_1010',
+    legacyAliases: ['SECRETARIA_1010', 'Secretaría'],
+  },
+  SECRETARIA_1515: {
+    id: 'SECRETARIA_1515',
+    pin: '1515',
+    title: 'Secretaría 2',
+    badge: 'Bandeja 2',
+    dbOffset: 100000,
+    storagePrefix: 'sec_1515',
+    legacyAliases: ['SECRETARIA_1515'],
+  },
+};
+
+export function resolveDeskConfig(deskId?: string | null): SecretariaDeskConfig {
+  if (deskId === 'SECRETARIA_1515') return SECRETARIA_DESKS.SECRETARIA_1515;
+  return SECRETARIA_DESKS.SECRETARIA_1010;
+}
+
+export function toDbCorrelative(deskId: SecretariaDeskId, displayCorrelative: number): number {
+  const desk = resolveDeskConfig(deskId);
+  const safeNum = Math.max(1, Math.floor(Number(displayCorrelative) || 1));
+  return desk.dbOffset + safeNum;
+}
+
+export function fromDbCorrelative(deskId: SecretariaDeskId, dbCorrelative: number): number {
+  const desk = resolveDeskConfig(deskId);
+  const raw = Math.floor(Number(dbCorrelative) || 1);
+  if (desk.dbOffset > 0 && raw > desk.dbOffset) {
+    return raw - desk.dbOffset;
+  }
+  return Math.max(1, raw);
+}
 
 export const TAHOMA_FONT_FAMILY = 'Tahoma, Geneva, Verdana, sans-serif';
 

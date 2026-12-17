@@ -3,9 +3,13 @@
 import { supabase } from '@/lib/supabase';
 import {
   SecretariaAttachment,
+  SecretariaDeskId,
   SecretariaDocument,
   SecretariaDocumentInput,
   cleanAiSummaryText,
+  fromDbCorrelative,
+  resolveDeskConfig,
+  toDbCorrelative,
 } from '@/lib/secretariaTypes';
 
 function isMissingTableError(error: { code?: string; message?: string } | null | undefined): boolean {
@@ -37,10 +41,13 @@ function normalizeAttachments(raw: unknown): SecretariaAttachment[] {
     .filter((item) => Boolean(item.url));
 }
 
-function normalizeRecord(row: Record<string, unknown>): SecretariaDocument {
+function normalizeRecord(
+  row: Record<string, unknown>,
+  deskId: SecretariaDeskId
+): SecretariaDocument {
   return {
     id: String(row.id),
-    correlative_number: Number(row.correlative_number || 1),
+    correlative_number: fromDbCorrelative(deskId, Number(row.correlative_number || 1)),
     flow_direction: row.flow_direction === 'SALIDA' ? 'SALIDA' : 'ENTRADA',
     doc_type: String(row.doc_type || 'NOTA'),
     cite_number: String(row.cite_number || 'S/N'),
@@ -59,17 +66,21 @@ function normalizeRecord(row: Record<string, unknown>): SecretariaDocument {
     status: String(row.status || 'Recibido'),
     observations: String(row.observations || ''),
     attachments: normalizeAttachments(row.attachments),
-    created_by: String(row.created_by || 'Secretaría'),
+    created_by: String(row.created_by || deskId),
     created_at: String(row.created_at || new Date().toISOString()),
     updated_at: String(row.updated_at || new Date().toISOString()),
   };
 }
 
-export async function getNextSecretariaCorrelative(): Promise<{ next: number; dbReady: boolean }> {
+export async function getNextSecretariaCorrelative(
+  deskId: SecretariaDeskId = 'SECRETARIA_1010'
+): Promise<{ next: number; dbReady: boolean }> {
+  const desk = resolveDeskConfig(deskId);
   try {
     const { data, error } = await supabase
       .from('secretaria_documents')
       .select('correlative_number')
+      .in('created_by', desk.legacyAliases)
       .order('correlative_number', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -78,21 +89,29 @@ export async function getNextSecretariaCorrelative(): Promise<{ next: number; db
       if (isMissingTableError(error)) return { next: 1, dbReady: false };
       return { next: 1, dbReady: true };
     }
-    return { next: (data?.correlative_number || 0) + 1, dbReady: true };
+    if (!data) {
+      return { next: 1, dbReady: true };
+    }
+    const lastDisplay = fromDbCorrelative(desk.id, Number(data.correlative_number || 0));
+    return { next: lastDisplay + 1, dbReady: true };
   } catch {
     return { next: 1, dbReady: false };
   }
 }
 
-export async function getSecretariaDocuments(): Promise<{
+export async function getSecretariaDocuments(
+  deskId: SecretariaDeskId = 'SECRETARIA_1010'
+): Promise<{
   data: SecretariaDocument[];
   dbReady: boolean;
   error?: string;
 }> {
+  const desk = resolveDeskConfig(deskId);
   try {
     const { data, error } = await supabase
       .from('secretaria_documents')
       .select('*')
+      .in('created_by', desk.legacyAliases)
       .order('correlative_number', { ascending: false });
 
     if (error) {
@@ -103,7 +122,9 @@ export async function getSecretariaDocuments(): Promise<{
     }
 
     return {
-      data: (data || []).map((row) => normalizeRecord(row as Record<string, unknown>)),
+      data: (data || []).map((row) =>
+        normalizeRecord(row as Record<string, unknown>, desk.id)
+      ),
       dbReady: true,
     };
   } catch (err) {
@@ -117,7 +138,8 @@ export async function getSecretariaDocuments(): Promise<{
 
 export async function saveSecretariaDocument(
   input: SecretariaDocumentInput,
-  existingId?: string
+  existingId?: string,
+  deskId: SecretariaDeskId = 'SECRETARIA_1010'
 ): Promise<{
   success: boolean;
   record?: SecretariaDocument;
@@ -126,6 +148,7 @@ export async function saveSecretariaDocument(
   nextAvailable?: number;
   error?: string;
 }> {
+  const desk = resolveDeskConfig(deskId);
   try {
     if (!input.docType?.trim()) {
       return { success: false, dbReady: true, error: 'El tipo de documento es obligatorio.' };
@@ -143,17 +166,19 @@ export async function saveSecretariaDocument(
       return { success: false, dbReady: true, error: 'La referencia o asunto es obligatorio.' };
     }
 
-    let corrNum = input.correlativeNumber;
-    if (!corrNum || corrNum <= 0) {
-      const nextRes = await getNextSecretariaCorrelative();
+    let displayCorr = input.correlativeNumber;
+    if (!displayCorr || displayCorr <= 0) {
+      const nextRes = await getNextSecretariaCorrelative(desk.id);
       if (!nextRes.dbReady) {
         return { success: false, dbReady: false, error: 'Tabla secretaria_documents no inicializada.' };
       }
-      corrNum = nextRes.next;
+      displayCorr = nextRes.next;
     }
 
+    const dbCorrNum = toDbCorrelative(desk.id, displayCorr);
+
     const payload = {
-      correlative_number: corrNum,
+      correlative_number: dbCorrNum,
       flow_direction: input.flowDirection === 'SALIDA' ? 'SALIDA' : 'ENTRADA',
       doc_type: input.docType.trim().toUpperCase(),
       cite_number: input.citeNumber?.trim() ? input.citeNumber.trim().toUpperCase() : 'S/N',
@@ -172,7 +197,7 @@ export async function saveSecretariaDocument(
       status: input.status?.trim() || 'Recibido',
       observations: input.observations?.trim() || '',
       attachments: normalizeAttachments(input.attachments),
-      created_by: input.createdBy?.trim() || 'Secretaría',
+      created_by: desk.id,
       updated_at: new Date().toISOString(),
     };
 
@@ -181,6 +206,7 @@ export async function saveSecretariaDocument(
         .from('secretaria_documents')
         .update(payload)
         .eq('id', existingId)
+        .in('created_by', desk.legacyAliases)
         .select()
         .single();
 
@@ -189,13 +215,13 @@ export async function saveSecretariaDocument(
           return { success: false, dbReady: false, error: error.message };
         }
         if (error.code === '23505' || /unique|duplicate/i.test(error.message)) {
-          const nextRes = await getNextSecretariaCorrelative();
+          const nextRes = await getNextSecretariaCorrelative(desk.id);
           return {
             success: false,
             dbReady: true,
             isDuplicate: true,
             nextAvailable: nextRes.next,
-            error: `El N° Correlativo #${corrNum} ya está registrado en otro documento.`,
+            error: `El N° Correlativo #${displayCorr} ya está registrado en esta bandeja.`,
           };
         }
         return { success: false, dbReady: true, error: error.message };
@@ -204,7 +230,7 @@ export async function saveSecretariaDocument(
       return {
         success: true,
         dbReady: true,
-        record: normalizeRecord(data as Record<string, unknown>),
+        record: normalizeRecord(data as Record<string, unknown>, desk.id),
       };
     }
 
@@ -219,13 +245,13 @@ export async function saveSecretariaDocument(
         return { success: false, dbReady: false, error: error.message };
       }
       if (error.code === '23505' || /unique|duplicate/i.test(error.message)) {
-        const nextRes = await getNextSecretariaCorrelative();
+        const nextRes = await getNextSecretariaCorrelative(desk.id);
         return {
           success: false,
           dbReady: true,
           isDuplicate: true,
           nextAvailable: nextRes.next,
-          error: `El N° Correlativo #${corrNum} ya está registrado en otro documento.`,
+          error: `El N° Correlativo #${displayCorr} ya está registrado en esta bandeja.`,
         };
       }
       return { success: false, dbReady: true, error: error.message };
@@ -234,7 +260,7 @@ export async function saveSecretariaDocument(
     return {
       success: true,
       dbReady: true,
-      record: normalizeRecord(data as Record<string, unknown>),
+      record: normalizeRecord(data as Record<string, unknown>, desk.id),
     };
   } catch (err) {
     return {
@@ -245,16 +271,21 @@ export async function saveSecretariaDocument(
   }
 }
 
-export async function deleteSecretariaDocument(id: string): Promise<{
+export async function deleteSecretariaDocument(
+  id: string,
+  deskId: SecretariaDeskId = 'SECRETARIA_1010'
+): Promise<{
   success: boolean;
   dbReady: boolean;
   error?: string;
 }> {
+  const desk = resolveDeskConfig(deskId);
   try {
     const { error } = await supabase
       .from('secretaria_documents')
       .delete()
-      .eq('id', id);
+      .eq('id', id)
+      .in('created_by', desk.legacyAliases);
 
     if (error) {
       if (isMissingTableError(error)) {
@@ -273,19 +304,21 @@ export async function deleteSecretariaDocument(id: string): Promise<{
 }
 
 export async function syncLocalSecretariaToSupabase(
-  localDocs: SecretariaDocumentInput[]
+  localDocs: SecretariaDocumentInput[],
+  deskId: SecretariaDeskId = 'SECRETARIA_1010'
 ): Promise<{
   success: boolean;
   syncedCount: number;
   dbReady: boolean;
   error?: string;
 }> {
+  const desk = resolveDeskConfig(deskId);
   try {
     if (!localDocs.length) {
       return { success: true, syncedCount: 0, dbReady: true };
     }
 
-    const nextRes = await getNextSecretariaCorrelative();
+    const nextRes = await getNextSecretariaCorrelative(desk.id);
     if (!nextRes.dbReady) {
       return {
         success: false,
@@ -301,10 +334,14 @@ export async function syncLocalSecretariaToSupabase(
     // Insertar en orden cronológico ascendente para mantener correlativos ordenados
     const ordered = [...localDocs].reverse();
     for (const item of ordered) {
-      const res = await saveSecretariaDocument({
-        ...item,
-        correlativeNumber: corr,
-      });
+      const res = await saveSecretariaDocument(
+        {
+          ...item,
+          correlativeNumber: corr,
+        },
+        undefined,
+        desk.id
+      );
       if (!res.dbReady) {
         return { success: false, syncedCount, dbReady: false, error: res.error };
       }
@@ -312,10 +349,14 @@ export async function syncLocalSecretariaToSupabase(
         syncedCount++;
         corr++;
       } else if (res.isDuplicate && res.nextAvailable) {
-        const retry = await saveSecretariaDocument({
-          ...item,
-          correlativeNumber: res.nextAvailable,
-        });
+        const retry = await saveSecretariaDocument(
+          {
+            ...item,
+            correlativeNumber: res.nextAvailable,
+          },
+          undefined,
+          desk.id
+        );
         if (retry.success) {
           syncedCount++;
           corr = res.nextAvailable + 1;

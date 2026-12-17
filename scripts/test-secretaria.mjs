@@ -115,4 +115,41 @@ const gafTemplate = await readFile(
 );
 assert.ok(gafTemplate.byteLength > 20000, "Plantilla oficial GAF-05-01 debe existir en public/templates");
 
+// 5. Validar separación de bandejas para dos secretarias (PIN 1010 y PIN 1515) sin colisión UNIQUE
+assert.ok(tsSource.includes("SECRETARIA_1010"));
+assert.ok(tsSource.includes("SECRETARIA_1515"));
+assert.ok(tsSource.includes("export function toDbCorrelative"));
+assert.ok(tsSource.includes("export function fromDbCorrelative"));
+
+const resSec2 = await db.query(
+  `insert into public.secretaria_documents
+   (correlative_number, flow_direction, doc_type, cite_number, sender_unit, target_area, subject, created_by)
+   values ($1, $2, $3, $4, $5, $6, $7, $8)
+   returning *`,
+  [
+    100001,
+    "ENTRADA",
+    "SOLICITUD",
+    "SAF-001/2026",
+    "SUPERINTENDENCIA DE ADMINISTRACIÓN Y FINANZAS",
+    "GERENCIA GENERAL",
+    "SOLICITUD EN BANDEJA SECRETARIA 2 (#1 -> DB 100001)",
+    "SECRETARIA_1515",
+  ]
+);
+assert.equal(resSec2.rows.length, 1);
+assert.equal(resSec2.rows[0].correlative_number, 100001);
+assert.equal(resSec2.rows[0].created_by, "SECRETARIA_1515");
+
+const tray1Rows = await db.query(
+  `select correlative_number, created_by from public.secretaria_documents where created_by in ('SECRETARIA_1010', 'Secretaría')`
+);
+const tray2Rows = await db.query(
+  `select correlative_number, created_by from public.secretaria_documents where created_by in ('SECRETARIA_1515')`
+);
+assert.equal(tray1Rows.rows.length, 2, "Bandeja 1 conserva los registros previos sin mezclar Bandeja 2");
+assert.equal(tray2Rows.rows.length, 1, "Bandeja 2 queda completamente aislada con su propio correlativo #1");
+console.log("OK: two-secretary isolation (1010 vs 1515) verified with zero SQL schema changes.");
+
+
 

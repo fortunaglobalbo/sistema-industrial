@@ -224,7 +224,7 @@ export default function Home() {
               className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-[#002f6c] to-[#004b93] hover:from-[#003876] hover:to-[#004b93] text-white font-extrabold text-xs py-2.5 px-4 rounded-xl shadow-md transition border border-amber-400/40"
             >
               <FolderOpen className="w-4 h-4 text-amber-300" />
-              <span>Secretaría · Correspondencia y Archivos (PIN: 2026)</span>
+              <span>Secretaría · Correspondencia y Archivos</span>
             </Link>
             <Link
               href="/registros"
@@ -331,7 +331,7 @@ export default function Home() {
             <Link
               href="/secretaria"
               className="flex items-center gap-1.5 bg-[#003876]/80 hover:bg-[#004b93] text-white font-extrabold px-3 py-2 rounded-xl shadow-md transition border border-amber-400/40 hover:border-amber-300"
-              title="Abrir Secretaría: Correspondencia y Administrador de Archivos (PIN 2026)"
+              title="Abrir Secretaría: Correspondencia y Administrador de Archivos"
             >
               <FolderOpen className="w-3.5 h-3.5 text-amber-300" />
               <span>Secretaría</span>

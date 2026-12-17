@@ -45,6 +45,7 @@ import {
 } from '@/app/actions/secretaria';
 import {
   SecretariaAttachment,
+  SecretariaDeskId,
   SecretariaDocument,
   SecretariaDocumentInput,
   SecretariaFlowDirection,
@@ -65,11 +66,11 @@ import {
   formatFriendlyLabel,
   getAreaColorTheme,
   getFileKind,
+  resolveDeskConfig,
   splitAiSummaryBullets,
 } from '@/lib/secretariaTypes';
 import { downloadHojaDeRutaGafExcel, downloadSecretariaExcel } from '@/lib/secretariaExcel';
 
-const LOCAL_STORAGE_KEY = 'ende_secretaria_docs_v1';
 const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = new Set([
   'pdf',
@@ -88,11 +89,12 @@ type ViewMode = 'register' | 'files' | 'print';
 type QuickPill = 'TODOS' | 'URGENTES' | 'NOTA' | 'CARTA' | 'INFORME' | 'SOLICITUD' | 'SIN_ARCHIVO';
 
 interface ModuloSecretariaProps {
+  deskId?: SecretariaDeskId;
   currentUserName?: string;
   homeSignal?: number;
 }
 
-function createDemoRecords(): SecretariaDocument[] {
+function createDemoRecords(createdByDesk: SecretariaDeskId): SecretariaDocument[] {
   const today = new Date().toISOString().split('T')[0];
   const nowIso = new Date().toISOString();
   return [
@@ -114,7 +116,7 @@ function createDemoRecords(): SecretariaDocument[] {
       status: 'Derivado',
       observations: 'Atención prioritaria.',
       attachments: [],
-      created_by: 'Secretaría',
+      created_by: createdByDesk,
       created_at: nowIso,
       updated_at: nowIso,
     },
@@ -136,7 +138,7 @@ function createDemoRecords(): SecretariaDocument[] {
       status: 'Recibido',
       observations: '',
       attachments: [],
-      created_by: 'Secretaría',
+      created_by: createdByDesk,
       created_at: nowIso,
       updated_at: nowIso,
     },
@@ -158,7 +160,7 @@ function createDemoRecords(): SecretariaDocument[] {
       status: 'En Trámite',
       observations: '',
       attachments: [],
-      created_by: 'Secretaría',
+      created_by: createdByDesk,
       created_at: nowIso,
       updated_at: nowIso,
     },
@@ -217,9 +219,15 @@ function getStatusBadge(status: string): string {
 }
 
 export default function ModuloSecretaria({
-  currentUserName = 'Secretaría',
+  deskId = 'SECRETARIA_1010',
+  currentUserName,
   homeSignal = 0,
 }: ModuloSecretariaProps) {
+  const deskConfig = resolveDeskConfig(deskId);
+  const effectiveUserName = currentUserName || deskConfig.title;
+  const localDocsKey = `ende_secretaria_docs_v2_${deskConfig.id}`;
+  const localResponsibleKey = `ende_secretaria_resp_${deskConfig.id}`;
+
   const [documents, setDocuments] = useState<SecretariaDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [dbReady, setDbReady] = useState(true);
@@ -293,10 +301,12 @@ export default function ModuloSecretaria({
   const [printMode, setPrintMode] = useState<'slip' | 'book'>('slip');
   const [printSlipDoc, setPrintSlipDoc] = useState<SecretariaDocument | null>(null);
   const [prefillFirstPass, setPrefillFirstPass] = useState(true);
-  const [gafResponsible, setGafResponsible] = useState('Secretaría');
+  const [gafResponsible, setGafResponsible] = useState(() => deskConfig.title);
   const [gafBlockCount, setGafBlockCount] = useState<5 | 10 | 16>(5);
   const [showPrintSettings, setShowPrintSettings] = useState(false);
-  const [printTitle, setPrintTitle] = useState('ENDE DEORURO S.A. · SECRETARÍA GENERAL');
+  const [printTitle, setPrintTitle] = useState(
+    () => `ENDE DEORURO S.A. · ${deskConfig.title.toUpperCase()}`
+  );
   const [printSubtitle, setPrintSubtitle] = useState(
     'LIBRO OFICIAL DE RECEPCIÓN Y DERIVACIÓN DE CORRESPONDENCIA'
   );
@@ -308,13 +318,23 @@ export default function ModuloSecretaria({
   const rowUploadTargetRef = useRef<SecretariaDocument | null>(null);
 
   useEffect(() => {
+    try {
+      const savedResp = localStorage.getItem(localResponsibleKey);
+      if (savedResp && savedResp.trim()) {
+        setGafResponsible(savedResp);
+      } else {
+        setGafResponsible(deskConfig.title);
+      }
+    } catch {
+      setGafResponsible(deskConfig.title);
+    }
     void loadDocuments(true);
     void getSecretariaWorkersDirectory().then((list) => {
       if (Array.isArray(list) && list.length > 0) {
         setWorkersDirectory(list);
       }
     });
-  }, []);
+  }, [deskConfig.id]);
 
   // Botón "Menú Principal" del encabezado: regresa siempre a la vista principal de Secretaría (Mis Archivos)
   useEffect(() => {
@@ -335,7 +355,7 @@ export default function ModuloSecretaria({
   const readLocalDocs = (): SecretariaDocument[] => {
     if (typeof window === 'undefined') return [];
     try {
-      const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
+      const raw = localStorage.getItem(localDocsKey);
       if (!raw) return [];
       const parsed = JSON.parse(raw);
       return Array.isArray(parsed) ? parsed : [];
@@ -347,7 +367,7 @@ export default function ModuloSecretaria({
   const writeLocalDocs = (docs: SecretariaDocument[]) => {
     if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(docs));
+      localStorage.setItem(localDocsKey, JSON.stringify(docs));
     } catch {
       // Ignorar si localStorage está lleno
     }
@@ -356,7 +376,7 @@ export default function ModuloSecretaria({
   const loadDocuments = async (initialLoad = false) => {
     setLoading(true);
     try {
-      const res = await getSecretariaDocuments();
+      const res = await getSecretariaDocuments(deskConfig.id);
       setDbReady(res.dbReady);
 
       const localDocs = readLocalDocs();
@@ -412,7 +432,7 @@ export default function ModuloSecretaria({
 
       const cleanName = sanitizeFileName(file.name) || `documento.${ext || 'pdf'}`;
       const randomPart = Math.random().toString(36).slice(2, 9);
-      const basePath = `${yearMonth}/${Date.now()}_${randomPart}_${cleanName}`;
+      const basePath = `${deskConfig.storagePrefix}/${yearMonth}/${Date.now()}_${randomPart}_${cleanName}`;
 
       let usedBucket = 'secretaria-docs';
       let finalPath = basePath;
@@ -470,7 +490,7 @@ export default function ModuloSecretaria({
     let nextNum =
       documents.length > 0 ? Math.max(...documents.map((d) => d.correlative_number)) + 1 : 1;
     if (dbReady) {
-      const nextRes = await getNextSecretariaCorrelative();
+      const nextRes = await getNextSecretariaCorrelative(deskConfig.id);
       if (nextRes.dbReady) nextNum = nextRes.next;
     }
 
@@ -749,7 +769,7 @@ export default function ModuloSecretaria({
       status,
       observations: observations.trim(),
       attachments,
-      createdBy: currentUserName,
+      createdBy: deskConfig.id,
     };
   };
 
@@ -805,7 +825,7 @@ export default function ModuloSecretaria({
         status: payload.status,
         observations: payload.observations || '',
         attachments: payload.attachments,
-        created_by: payload.createdBy || 'Secretaría',
+        created_by: deskConfig.id,
         created_at: nowIso,
         updated_at: nowIso,
       };
@@ -827,7 +847,7 @@ export default function ModuloSecretaria({
     const isLocalRecord = editingId?.startsWith('local-') || editingId?.startsWith('demo-');
 
     if (dbReady && !isLocalRecord) {
-      const res = await saveSecretariaDocument(payload, editingId || undefined);
+      const res = await saveSecretariaDocument(payload, editingId || undefined, deskConfig.id);
       setIsSubmitting(false);
 
       if (!res.dbReady) {
@@ -911,7 +931,7 @@ export default function ModuloSecretaria({
     };
 
     if (dbReady && !doc.id.startsWith('local-') && !doc.id.startsWith('demo-')) {
-      const res = await saveSecretariaDocument(payload, doc.id);
+      const res = await saveSecretariaDocument(payload, doc.id, deskConfig.id);
       if (res.success && res.record) {
         setDocuments((prev) => prev.map((d) => (d.id === doc.id ? res.record! : d)));
       }
@@ -993,7 +1013,7 @@ export default function ModuloSecretaria({
     };
 
     if (dbReady && !targetDoc.id.startsWith('local-') && !targetDoc.id.startsWith('demo-')) {
-      const saved = await saveSecretariaDocument(payload, targetDoc.id);
+      const saved = await saveSecretariaDocument(payload, targetDoc.id, deskConfig.id);
       if (saved.success && saved.record) {
         setDocuments((prev) =>
           prev.map((d) => (d.id === targetDoc.id ? saved.record! : d))
@@ -1063,7 +1083,7 @@ export default function ModuloSecretaria({
     };
 
     if (dbReady && !doc.id.startsWith('local-') && !doc.id.startsWith('demo-')) {
-      const res = await saveSecretariaDocument(payload, doc.id);
+      const res = await saveSecretariaDocument(payload, doc.id, deskConfig.id);
       if (res.success && res.record) {
         updatedDocRecord = res.record;
         setDocuments((prev) => prev.map((d) => (d.id === doc.id ? res.record! : d)));
@@ -1100,7 +1120,7 @@ export default function ModuloSecretaria({
     if (!confirm.isConfirmed) return;
 
     if (dbReady && !doc.id.startsWith('local-') && !doc.id.startsWith('demo-')) {
-      const res = await deleteSecretariaDocument(doc.id);
+      const res = await deleteSecretariaDocument(doc.id, deskConfig.id);
       if (!res.success) {
         Swal.fire({ icon: 'error', title: 'Error', text: res.error || 'No se pudo eliminar.' });
         return;
@@ -1115,7 +1135,7 @@ export default function ModuloSecretaria({
   };
 
   const handleLoadDemoExamples = () => {
-    const demos = createDemoRecords();
+    const demos = createDemoRecords(deskConfig.id);
     const existing = readLocalDocs();
     const merged = [...demos, ...existing.filter((d) => !d.id.startsWith('demo-'))];
     writeLocalDocs(merged);
@@ -1169,7 +1189,7 @@ export default function ModuloSecretaria({
       createdBy: d.created_by,
     }));
 
-    const res = await syncLocalSecretariaToSupabase(inputs);
+    const res = await syncLocalSecretariaToSupabase(inputs, deskConfig.id);
     setSyncing(false);
 
     if (!res.success) {
@@ -1370,7 +1390,12 @@ export default function ModuloSecretaria({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => void downloadSecretariaExcel(filteredDocuments)}
+            onClick={() =>
+              void downloadSecretariaExcel(
+                filteredDocuments,
+                `${effectiveUserName.toUpperCase()} · REPORTE GENERADO EL ${new Date().toLocaleDateString('es-BO')} · TOTAL REGISTROS: ${filteredDocuments.length}`
+              )
+            }
             disabled={filteredDocuments.length === 0}
             className="flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-40 text-white px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer"
             title="Descargar planilla en Excel"
@@ -2630,7 +2655,15 @@ export default function ModuloSecretaria({
                   <input
                     type="text"
                     value={gafResponsible}
-                    onChange={(e) => setGafResponsible(e.target.value)}
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      setGafResponsible(nextVal);
+                      try {
+                        localStorage.setItem(localResponsibleKey, nextVal);
+                      } catch {
+                        // Ignorar errores de almacenamiento local
+                      }
+                    }}
                     placeholder="Responsable recepción"
                     className="px-2.5 py-2 rounded-xl border border-blue-200 bg-white text-xs font-semibold text-slate-800 w-36"
                     title="Responsable de Recepción en celda H5"

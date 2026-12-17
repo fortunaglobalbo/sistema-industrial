@@ -1,15 +1,37 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Lock, LogOut, ArrowRight, FolderOpen, Home } from 'lucide-react';
+import { Lock, LogOut, ArrowRight, FolderOpen, Home, ShieldCheck } from 'lucide-react';
 import ModuloSecretaria from '@/components/ModuloSecretaria';
-import { TAHOMA_FONT_FAMILY } from '@/lib/secretariaTypes';
+import {
+  SECRETARIA_DESKS,
+  SecretariaDeskId,
+  TAHOMA_FONT_FAMILY,
+} from '@/lib/secretariaTypes';
 
-const VALID_SECRETARIA_PINS = new Set(['2026', '7526197', '1010', '1212', '1346']);
-const AUTH_STORAGE_KEY = 'auth_token_secretaria';
+const AUTH_STORAGE_KEY = 'auth_token_secretaria_v2';
+const SUPERVISOR_DESK_KEY = 'auth_secretaria_supervisor_desk';
+
+function resolvePinSession(
+  pin: string
+): { deskId: SecretariaDeskId; isSupervisor: boolean } | null {
+  const clean = pin.trim();
+  if (clean === '1010') {
+    return { deskId: 'SECRETARIA_1010', isSupervisor: false };
+  }
+  if (clean === '1515') {
+    return { deskId: 'SECRETARIA_1515', isSupervisor: false };
+  }
+  if (clean === '7526197') {
+    return { deskId: 'SECRETARIA_1010', isSupervisor: true };
+  }
+  return null;
+}
 
 export default function SecretariaPage() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const [activeDeskId, setActiveDeskId] = useState<SecretariaDeskId>('SECRETARIA_1010');
+  const [isSupervisor, setIsSupervisor] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [loginError, setLoginError] = useState('');
   const [homeSignal, setHomeSignal] = useState(0);
@@ -17,7 +39,17 @@ export default function SecretariaPage() {
   useEffect(() => {
     try {
       const savedToken = localStorage.getItem(AUTH_STORAGE_KEY);
-      if (savedToken && VALID_SECRETARIA_PINS.has(savedToken)) {
+      const session = savedToken ? resolvePinSession(savedToken) : null;
+      if (session) {
+        setIsSupervisor(session.isSupervisor);
+        if (session.isSupervisor) {
+          const savedDesk = localStorage.getItem(SUPERVISOR_DESK_KEY);
+          setActiveDeskId(
+            savedDesk === 'SECRETARIA_1515' ? 'SECRETARIA_1515' : 'SECRETARIA_1010'
+          );
+        } else {
+          setActiveDeskId(session.deskId);
+        }
         setIsAuthenticated(true);
       } else {
         setIsAuthenticated(false);
@@ -31,17 +63,30 @@ export default function SecretariaPage() {
     e.preventDefault();
     setLoginError('');
     const trimmed = pinInput.trim();
-    if (VALID_SECRETARIA_PINS.has(trimmed)) {
+    const session = resolvePinSession(trimmed);
+    if (session) {
       localStorage.setItem(AUTH_STORAGE_KEY, trimmed);
+      setIsSupervisor(session.isSupervisor);
+      setActiveDeskId(session.deskId);
       setIsAuthenticated(true);
       setPinInput('');
     } else {
-      setLoginError('PIN incorrecto. Ingrese el código de acceso de Secretaría (2026).');
+      setLoginError('PIN incorrecto. Ingrese su clave personal asignada.');
+    }
+  };
+
+  const handleSupervisorSwitchDesk = (nextDesk: SecretariaDeskId) => {
+    setActiveDeskId(nextDesk);
+    try {
+      localStorage.setItem(SUPERVISOR_DESK_KEY, nextDesk);
+    } catch {
+      // Ignorar errores de almacenamiento local
     }
   };
 
   const handleLogout = () => {
     localStorage.removeItem(AUTH_STORAGE_KEY);
+    setIsSupervisor(false);
     setIsAuthenticated(false);
   };
 
@@ -102,7 +147,7 @@ export default function SecretariaPage() {
                   maxLength={12}
                   required
                   autoFocus
-                  placeholder="Ingrese PIN (2026)..."
+                  placeholder="Ingrese su PIN personal..."
                   value={pinInput}
                   onChange={(e) => {
                     setPinInput(e.target.value);
@@ -174,11 +219,50 @@ export default function SecretariaPage() {
                 <span className="bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[10px] font-bold px-2 py-0.5 rounded-full">
                   ENDE DEORURO
                 </span>
+                <span
+                  className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                    activeDeskId === 'SECRETARIA_1515'
+                      ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50'
+                      : 'bg-sky-500/25 text-sky-200 border-sky-400/50'
+                  }`}
+                >
+                  {SECRETARIA_DESKS[activeDeskId].title}
+                </span>
               </div>
             </div>
           </button>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {isSupervisor && (
+              <div
+                className="flex items-center gap-1 bg-slate-900/90 border border-amber-400/40 rounded-xl p-1"
+                title="Vista de Supervisión: cambiar entre Secretaría 1 y Secretaría 2"
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-300 ml-1.5 shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => handleSupervisorSwitchDesk('SECRETARIA_1010')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    activeDeskId === 'SECRETARIA_1010'
+                      ? 'bg-amber-400 text-[#001e47] shadow-sm'
+                      : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  Secretaría 1
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSupervisorSwitchDesk('SECRETARIA_1515')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                    activeDeskId === 'SECRETARIA_1515'
+                      ? 'bg-amber-400 text-[#001e47] shadow-sm'
+                      : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  Secretaría 2
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setHomeSignal((n) => n + 1)}
@@ -202,7 +286,12 @@ export default function SecretariaPage() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <ModuloSecretaria homeSignal={homeSignal} />
+        <ModuloSecretaria
+          key={activeDeskId}
+          deskId={activeDeskId}
+          currentUserName={SECRETARIA_DESKS[activeDeskId].title}
+          homeSignal={homeSignal}
+        />
       </main>
     </div>
   );
