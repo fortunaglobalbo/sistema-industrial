@@ -1131,20 +1131,31 @@ export async function downloadEstadisticasEjecutivasExcel(
     totM.getCell(col).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF001E47' } };
   }
 
-  // HOJA 2: RANKING POR PARTIDAS Y GRUPOS
-  const ws2 = wb.addWorksheet('2. Partidas y Grupos');
+  // HOJA 2: ¿EN QUÉ SE GASTA MÁS? (RANKING DE PARTIDAS Y EJECUCIÓN)
+  const ws2 = wb.addWorksheet('2. En Qué Se Gasta Más');
   ws2.columns = [
-    { width: 8 },
+    { width: 6 },
     { width: 12 },
-    { width: 42 },
-    { width: 42 },
-    { width: 10 },
+    { width: 40 },
+    { width: 38 },
+    { width: 9 },
     { width: 18 },
     { width: 18 },
-    { width: 12 },
+    { width: 14 },
+    { width: 13 },
   ];
 
-  const h2 = ['#', 'CUENTA (CNT)', 'NOMBRE DE PARTIDA', 'GRUPO PRESUPUESTARIO', 'ÍTEMS', 'NETO 87% (Bs.)', '100% CORP. (Bs.)', '% PESO'];
+  const h2 = [
+    '#',
+    'CUENTA (CNT)',
+    'RUBRO / PARTIDA',
+    'GRUPO PRESUPUESTARIO',
+    'ÍTEMS',
+    'PRESUPUESTADO 100%',
+    'COMPRADO REAL (Bs.)',
+    '% EJECUCIÓN',
+    '% PESO TOTAL',
+  ];
   const hr2 = ws2.getRow(2);
   h2.forEach((txt, i) => {
     const c = hr2.getCell(i + 1);
@@ -1153,19 +1164,22 @@ export async function downloadEstadisticasEjecutivasExcel(
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF001E47' } };
   });
 
-  const ptMap = new Map<string, { cnt: string; cuenta: string; grupo: string; count: number; neto: number; bruto: number }>();
+  const ptMap = new Map<
+    string,
+    { cnt: string; cuenta: string; grupo: string; count: number; bruto: number; execBruto: number }
+  >();
   for (const it of items) {
     const cur = ptMap.get(it.cnt) || {
       cnt: it.cnt,
       cuenta: it.cuentaNombre,
       grupo: `${it.grp} - ${it.grupoNombre}`,
       count: 0,
-      neto: 0,
       bruto: 0,
+      execBruto: 0,
     };
     cur.count += 1;
-    cur.neto = round2(cur.neto + it.totalNeto87);
     cur.bruto = round2(cur.bruto + it.totalBruto100);
+    cur.execBruto = round2(cur.execBruto + it.ejecutadoBruto100);
     ptMap.set(it.cnt, cur);
   }
 
@@ -1178,30 +1192,44 @@ export async function downloadEstadisticasEjecutivasExcel(
       r.getCell(3).value = pt.cuenta;
       r.getCell(4).value = pt.grupo;
       r.getCell(5).value = pt.count;
-      r.getCell(6).value = pt.neto;
+      r.getCell(6).value = pt.bruto;
       r.getCell(6).numFmt = CURRENCY_FMT;
-      r.getCell(7).value = pt.bruto;
+      r.getCell(7).value = pt.execBruto;
       r.getCell(7).numFmt = CURRENCY_FMT;
-      r.getCell(8).value = grandBruto > 0 ? round2((pt.bruto / grandBruto) * 100) / 100 : 0;
+      r.getCell(8).value = pt.bruto > 0 ? round2((pt.execBruto / pt.bruto) * 100) / 100 : 0;
       r.getCell(8).numFmt = '0.00%';
-      for (let col = 1; col <= 8; col++) r.getCell(col).font = { name: 'Tahoma', size: 9 };
+      r.getCell(9).value = grandBruto > 0 ? round2((pt.bruto / grandBruto) * 100) / 100 : 0;
+      r.getCell(9).numFmt = '0.00%';
+      for (let col = 1; col <= 9; col++) r.getCell(col).font = { name: 'Tahoma', size: 9 };
     });
 
-  // HOJA 3: RANKING DE UNIDADES Y SISTEMAS ELÉCTRICOS DE ENDE DEORURO
-  const ws3 = wb.addWorksheet('3. Unidades y Sistemas Oruro');
+  // HOJA 3: ¿QUÉ ÁREA COMPRA MÁS, SÍ EJECUTA Y EN QUÉ GASTA MÁS?
+  const ws3 = wb.addWorksheet('3. Quién Compra Más y Ejecuta');
   ws3.columns = [
-    { width: 8 },
-    { width: 10 },
-    { width: 38 },
-    { width: 28 },
-    { width: 10 },
+    { width: 6 },
+    { width: 9 },
+    { width: 36 },
+    { width: 9 },
     { width: 18 },
     { width: 18 },
     { width: 18 },
     { width: 14 },
+    { width: 22 },
+    { width: 42 },
   ];
 
-  const h3 = ['#', 'ÁREA', 'UNIDAD ENDE DEORURO', 'SISTEMA POR DEFECTO', 'ÍTEMS', 'NETO 87% (Bs.)', '100% CORP. (Bs.)', 'TOPE ASIGNADO', '% EMPRESA'];
+  const h3 = [
+    '#',
+    'ÁREA',
+    'UNIDAD ENDE DEORURO',
+    'ÍTEMS',
+    'PRESUPUESTADO 100%',
+    'COMPRADO REAL (Bs.)',
+    'SALDO SIN EJECUTAR',
+    '% EJECUCIÓN',
+    '¿EJECUTA?',
+    '¿EN QUÉ GASTA MÁS ESTA ÁREA?',
+  ];
   const hr3 = ws3.getRow(2);
   h3.forEach((txt, i) => {
     const c = hr3.getCell(i + 1);
@@ -1213,31 +1241,57 @@ export async function downloadEstadisticasEjecutivasExcel(
   workspace.unidades
     .map((u) => {
       const uList = items.filter((i) => i.unitCode === u.code);
+      const bruto = round2(uList.reduce((a, b) => a + b.totalBruto100, 0));
+      const execBruto = round2(uList.reduce((a, b) => a + b.ejecutadoBruto100, 0));
+      const saldo = round2(Math.max(0, bruto - execBruto));
+      const execRatio = bruto > 0 ? execBruto / bruto : 0;
+
+      const rubroCount = new Map<string, { cuenta: string; monto: number }>();
+      for (const it of uList) {
+        const cur = rubroCount.get(it.cnt) || { cuenta: it.cuentaNombre, monto: 0 };
+        cur.monto = round2(cur.monto + it.totalBruto100);
+        rubroCount.set(it.cnt, cur);
+      }
+      const topRubro = Array.from(rubroCount.values()).sort((a, b) => b.monto - a.monto)[0];
+
       return {
         u,
         count: uList.length,
-        neto: round2(uList.reduce((a, b) => a + b.totalNeto87, 0)),
-        bruto: round2(uList.reduce((a, b) => a + b.totalBruto100, 0)),
-        tope: Number(workspace.topesPorUnidad[u.code] || 0),
+        bruto,
+        execBruto,
+        saldo,
+        execRatio,
+        topRubroTxt: topRubro ? `${topRubro.cuenta} (Bs. ${topRubro.monto.toLocaleString('es-BO', { minimumFractionDigits: 2 })})` : 'Sin compras registradas',
       };
     })
-    .sort((a, b) => b.bruto - a.bruto)
+    .sort((a, b) => b.execBruto - a.execBruto || b.bruto - a.bruto)
     .forEach((row, idx) => {
       const r = ws3.getRow(3 + idx);
+      const pct100 = row.execRatio * 100;
+      const verdict =
+        row.bruto <= 0
+          ? 'SIN PRESUPUESTO'
+          : pct100 >= 75
+          ? 'SÍ EJECUTA (ALTA)'
+          : pct100 >= 30
+          ? 'EJECUCIÓN PARCIAL'
+          : 'BAJA / NO EJECUTA';
+
       r.getCell(1).value = idx + 1;
       r.getCell(2).value = row.u.macroArea;
       r.getCell(3).value = `${row.u.name} (${row.u.code})`;
-      r.getCell(4).value = row.u.defaultSistema;
-      r.getCell(5).value = row.count;
-      r.getCell(6).value = row.neto;
+      r.getCell(4).value = row.count;
+      r.getCell(5).value = row.bruto;
+      r.getCell(5).numFmt = CURRENCY_FMT;
+      r.getCell(6).value = row.execBruto;
       r.getCell(6).numFmt = CURRENCY_FMT;
-      r.getCell(7).value = row.bruto;
+      r.getCell(7).value = row.saldo;
       r.getCell(7).numFmt = CURRENCY_FMT;
-      r.getCell(8).value = row.tope;
-      r.getCell(8).numFmt = CURRENCY_FMT;
-      r.getCell(9).value = grandBruto > 0 ? round2((row.bruto / grandBruto) * 100) / 100 : 0;
-      r.getCell(9).numFmt = '0.00%';
-      for (let col = 1; col <= 9; col++) r.getCell(col).font = { name: 'Tahoma', size: 9 };
+      r.getCell(8).value = round2(pct100) / 100;
+      r.getCell(8).numFmt = '0.00%';
+      r.getCell(9).value = verdict;
+      r.getCell(10).value = row.topRubroTxt;
+      for (let col = 1; col <= 10; col++) r.getCell(col).font = { name: 'Tahoma', size: 9 };
     });
 
   const out = await wb.xlsx.writeBuffer();

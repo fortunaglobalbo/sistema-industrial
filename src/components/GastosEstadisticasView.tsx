@@ -14,6 +14,9 @@ import {
   Building2,
   Layers,
   GitCompare,
+  ShoppingCart,
+  Target,
+  Flame,
 } from 'lucide-react';
 import {
   GASTOS_MACRO_AREAS,
@@ -34,7 +37,10 @@ interface GastosEstadisticasViewProps {
   versions: GastosWorkspaceSummaryMeta[];
 }
 
-const MACRO_COLORS: Record<GastosMacroArea, { hex: string; bg: string; text: string; light: string }> = {
+const MACRO_COLORS: Record<
+  GastosMacroArea,
+  { hex: string; bg: string; text: string; light: string }
+> = {
   OP: { hex: '#1d4ed8', bg: 'bg-blue-600', text: 'text-blue-900', light: 'bg-blue-50' },
   ADM: { hex: '#7e22ce', bg: 'bg-purple-600', text: 'text-purple-900', light: 'bg-purple-50' },
   COM: { hex: '#059669', bg: 'bg-emerald-600', text: 'text-emerald-900', light: 'bg-emerald-50' },
@@ -49,6 +55,44 @@ const GROUP_LABELS: Record<string, { short: string; color: string }> = {
   '61': { short: '61 · Otros Gastos y Ajustes', color: 'bg-slate-600' },
 };
 
+function getExecutionBadge(pct: number): {
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+  barClass: string;
+} {
+  if (pct >= 75) {
+    return {
+      label: 'SÍ EJECUTA (Alta Ejecución)',
+      shortLabel: 'SÍ EJECUTA',
+      badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      barClass: 'bg-emerald-600',
+    };
+  }
+  if (pct >= 30) {
+    return {
+      label: 'EJECUCIÓN PARCIAL / EN PROCESO',
+      shortLabel: 'PARCIAL',
+      badgeClass: 'bg-amber-100 text-amber-950 border-amber-300',
+      barClass: 'bg-amber-500',
+    };
+  }
+  if (pct > 0) {
+    return {
+      label: 'BAJA EJECUCIÓN (Rezagada)',
+      shortLabel: 'BAJA EJECUCIÓN',
+      badgeClass: 'bg-red-100 text-red-900 border-red-300',
+      barClass: 'bg-red-500',
+    };
+  }
+  return {
+    label: 'NO EJECUTA (0% Comprado)',
+    shortLabel: 'SIN EJECUTAR',
+    badgeClass: 'bg-red-100 text-red-900 border-red-300',
+    barClass: 'bg-slate-300',
+  };
+}
+
 export default function GastosEstadisticasView({
   workspace,
   computedItems,
@@ -57,6 +101,8 @@ export default function GastosEstadisticasView({
   const [filterMacro, setFilterMacro] = useState<GastosMacroArea | 'ALL'>('ALL');
   const [filterSistema, setFilterSistema] = useState<string>('ALL');
   const [metricBase, setMetricBase] = useState<'BRUTO_100' | 'NETO_87'>('BRUTO_100');
+  const [sortAreasBy, setSortAreasBy] = useState<'EJECUTADO' | 'PRESUPUESTADO'>('EJECUTADO');
+  const [selectedUnitSpotlight, setSelectedUnitSpotlight] = useState<string>('ALL');
   const [hoveredMonthIdx, setHoveredMonthIdx] = useState<number | null>(null);
 
   const uniqueSistemas = useMemo(
@@ -72,24 +118,205 @@ export default function GastosEstadisticasView({
     });
   }, [computedItems, filterMacro, filterSistema]);
 
-  const itemAmount = (it: GastosComputedItem): number =>
+  const itemPlanned = (it: GastosComputedItem): number =>
     metricBase === 'BRUTO_100' ? it.totalBruto100 : it.totalNeto87;
 
-  const itemMonthAmount = (it: GastosComputedItem, monthKey: (typeof GASTOS_MONTHS)[number]['key']): number => {
+  const itemExecuted = (it: GastosComputedItem): number =>
+    metricBase === 'BRUTO_100' ? it.ejecutadoBruto100 : it.ejecutadoNeto87;
+
+  const itemMonthAmount = (
+    it: GastosComputedItem,
+    monthKey: (typeof GASTOS_MONTHS)[number]['key']
+  ): number => {
     const net = it.mesesNeto87[monthKey] || 0;
     return metricBase === 'BRUTO_100' ? round2(net / 0.87) : net;
   };
 
   // =========================================================================
-  // CÁLCULO DE SERIES ESTADÍSTICAS
+  // MOTOR DE RESPUESTAS EJECUTIVAS:
+  // 1. ¿QUÉ ÁREA COMPRA MÁS?
+  // 2. ¿SÍ EJECUTA O NO EJECUTA?
+  // 3. ¿EN QUÉ GASTA MÁS (GENERAL Y CADA ÁREA)?
   // =========================================================================
   const stats = useMemo(() => {
-    const grandTotal = round2(scopedItems.reduce((acc, it) => acc + itemAmount(it), 0));
-    const grandNeto = round2(scopedItems.reduce((acc, it) => acc + it.totalNeto87, 0));
+    const grandTotal = round2(scopedItems.reduce((acc, it) => acc + itemPlanned(it), 0));
+    const grandExecuted = round2(scopedItems.reduce((acc, it) => acc + itemExecuted(it), 0));
+    const grandPending = round2(Math.max(0, grandTotal - grandExecuted));
+    const globalExecPct = grandTotal > 0 ? round2((grandExecuted / grandTotal) * 100) : 0;
     const grandBruto = round2(scopedItems.reduce((acc, it) => acc + it.totalBruto100, 0));
     const avgMonthly = round2(grandTotal / 12);
 
-    // 1. Serie Mensual Apilada (ADM + COM + OP)
+    // RADIOGRAFÍA COMPLETA POR UNIDAD / ÁREA DE ENDE DEORURO
+    const unitMap = new Map<
+      string,
+      {
+        code: string;
+        name: string;
+        macroArea: GastosMacroArea;
+        planned: number;
+        executed: number;
+        netoPlanned: number;
+        brutoPlanned: number;
+        count: number;
+        executedItemsCount: number;
+        rubrosMap: Map<string, { cnt: string; cuenta: string; planned: number; executed: number }>;
+        biggestItem: { desc: string; item: string; amount: number; executed: number } | null;
+      }
+    >();
+
+    for (const it of scopedItems) {
+      const pVal = itemPlanned(it);
+      const eVal = itemExecuted(it);
+      const cur = unitMap.get(it.unitCode) || {
+        code: it.unitCode,
+        name: it.unitName,
+        macroArea: it.macroArea,
+        planned: 0,
+        executed: 0,
+        netoPlanned: 0,
+        brutoPlanned: 0,
+        count: 0,
+        executedItemsCount: 0,
+        rubrosMap: new Map(),
+        biggestItem: null,
+      };
+
+      cur.planned = round2(cur.planned + pVal);
+      cur.executed = round2(cur.executed + eVal);
+      cur.netoPlanned = round2(cur.netoPlanned + it.totalNeto87);
+      cur.brutoPlanned = round2(cur.brutoPlanned + it.totalBruto100);
+      cur.count += 1;
+      if (eVal > 0) cur.executedItemsCount += 1;
+
+      const rEntry = cur.rubrosMap.get(it.cnt) || {
+        cnt: it.cnt,
+        cuenta: it.cuentaNombre,
+        planned: 0,
+        executed: 0,
+      };
+      rEntry.planned = round2(rEntry.planned + pVal);
+      rEntry.executed = round2(rEntry.executed + eVal);
+      cur.rubrosMap.set(it.cnt, rEntry);
+
+      const refVal = eVal > 0 ? eVal : pVal;
+      if (!cur.biggestItem || refVal > cur.biggestItem.amount) {
+        cur.biggestItem = {
+          desc: it.descripcion,
+          item: it.item,
+          amount: pVal,
+          executed: eVal,
+        };
+      }
+
+      unitMap.set(it.unitCode, cur);
+    }
+
+    const areaProfiles = Array.from(unitMap.values()).map((u) => {
+      const pending = round2(Math.max(0, u.planned - u.executed));
+      const execPct = u.planned > 0 ? round2((u.executed / u.planned) * 100) : 0;
+      const shareOfCompanyPlanned = grandTotal > 0 ? round2((u.planned / grandTotal) * 100) : 0;
+      const shareOfCompanyExecuted =
+        grandExecuted > 0 ? round2((u.executed / grandExecuted) * 100) : 0;
+
+      const tope = Number(workspace.topesPorUnidad[u.code] || 0);
+      const comparedTope = workspace.taxMode === 'NETO_87_A_100' ? u.netoPlanned : u.brutoPlanned;
+      const exceedsTope = tope > 0 && comparedTope > tope + 0.05;
+      const pctOfTope = tope > 0 ? round2((comparedTope / tope) * 100) : 0;
+
+      // Top rubros en los que más gasta esta área específica
+      const topRubros = Array.from(u.rubrosMap.values())
+        .sort((a, b) => (b.executed || b.planned) - (a.executed || a.planned))
+        .map((r) => ({
+          ...r,
+          pctWithinArea: u.planned > 0 ? round2((r.planned / u.planned) * 100) : 0,
+        }));
+
+      return {
+        ...u,
+        pending,
+        execPct,
+        execBadge: getExecutionBadge(execPct),
+        shareOfCompanyPlanned,
+        shareOfCompanyExecuted,
+        tope,
+        exceedsTope,
+        pctOfTope,
+        topRubros,
+        mainRubro: topRubros[0] || null,
+      };
+    });
+
+    // Ordenar áreas según lo que el usuario quiera ver: Quién COMPRA/EJECUTA más vs Quién PRESUPUESTA más
+    const areasRankedByPurchases = [...areaProfiles].sort(
+      (a, b) => b.executed - a.executed || b.planned - a.planned
+    );
+    const areasRankedByBudget = [...areaProfiles].sort(
+      (a, b) => b.planned - a.planned || b.executed - a.executed
+    );
+    const displayedAreas =
+      sortAreasBy === 'EJECUTADO' ? areasRankedByPurchases : areasRankedByBudget;
+
+    const topBuyerArea =
+      grandExecuted > 0 ? areasRankedByPurchases[0] : areasRankedByBudget[0];
+    const bestExecutorArea = [...areaProfiles]
+      .filter((a) => a.planned > 0)
+      .sort((a, b) => b.execPct - a.execPct || b.executed - a.executed)[0];
+    const laggingAreasCount = areaProfiles.filter((a) => a.execPct < 30).length;
+
+    // RANKING DE PARTIDAS / RUBROS: ¿EN QUÉ SE GASTA MÁS EN TODA LA EMPRESA?
+    const partidaMap = new Map<
+      string,
+      {
+        cnt: string;
+        cuenta: string;
+        grp: string;
+        planned: number;
+        executed: number;
+        count: number;
+        unitsSet: Set<string>;
+      }
+    >();
+    for (const it of scopedItems) {
+      const cur = partidaMap.get(it.cnt) || {
+        cnt: it.cnt,
+        cuenta: it.cuentaNombre,
+        grp: it.grp,
+        planned: 0,
+        executed: 0,
+        count: 0,
+        unitsSet: new Set<string>(),
+      };
+      cur.planned = round2(cur.planned + itemPlanned(it));
+      cur.executed = round2(cur.executed + itemExecuted(it));
+      cur.count += 1;
+      cur.unitsSet.add(it.unitCode);
+      partidaMap.set(it.cnt, cur);
+    }
+
+    const topPartidas = Array.from(partidaMap.values())
+      .map((p) => ({
+        cnt: p.cnt,
+        cuenta: p.cuenta,
+        grp: p.grp,
+        planned: p.planned,
+        executed: p.executed,
+        pending: round2(Math.max(0, p.planned - p.executed)),
+        count: p.count,
+        unitsCount: p.unitsSet.size,
+        pctPlanned: grandTotal > 0 ? round2((p.planned / grandTotal) * 100) : 0,
+        pctExecutedShare:
+          grandExecuted > 0 ? round2((p.executed / grandExecuted) * 100) : 0,
+        execPct: p.planned > 0 ? round2((p.executed / p.planned) * 100) : 0,
+      }))
+      .sort((a, b) =>
+        sortAreasBy === 'EJECUTADO' && grandExecuted > 0
+          ? b.executed - a.executed || b.planned - a.planned
+          : b.planned - a.planned
+      );
+
+    const topSpendPartida = topPartidas[0] || null;
+
+    // Serie Mensual Apilada (ADM + COM + OP)
     const monthlySeries = GASTOS_MONTHS.map((m) => {
       let adm = 0;
       let com = 0;
@@ -114,185 +341,75 @@ export default function GastosEstadisticasView({
       activeMonths.length > 0
         ? [...activeMonths].sort((a, b) => b.total - a.total)[0]
         : monthlySeries[0];
-    const lowestActiveMonth =
-      activeMonths.length > 0
-        ? [...activeMonths].sort((a, b) => a.total - b.total)[0]
-        : monthlySeries[0];
 
-    // 2. Trimestres (Q1..Q4)
-    const quarters = [
-      { id: 'T1 (Ene–Mar)', months: [0, 1, 2] },
-      { id: 'T2 (Abr–Jun)', months: [3, 4, 5] },
-      { id: 'T3 (Jul–Sep)', months: [6, 7, 8] },
-      { id: 'T4 (Oct–Dic)', months: [9, 10, 11] },
-    ].map((q) => {
-      const total = round2(
-        q.months.reduce((acc, idx) => acc + monthlySeries[idx].total, 0)
-      );
-      const pct = grandTotal > 0 ? round2((total / grandTotal) * 100) : 0;
-      return { id: q.id, total, pct };
-    });
-    const topQuarter = [...quarters].sort((a, b) => b.total - a.total)[0];
-
-    // 3. Participación por Macro-Área (Donut)
+    // Macro-Áreas (ADM, COM, OP) con su % de ejecución real
     const byMacro = (['OP', 'ADM', 'COM'] as GastosMacroArea[]).map((area) => {
       const list = scopedItems.filter((it) => it.macroArea === area);
-      const total = round2(list.reduce((acc, it) => acc + itemAmount(it), 0));
-      const pct = grandTotal > 0 ? round2((total / grandTotal) * 100) : 0;
+      const planned = round2(list.reduce((acc, it) => acc + itemPlanned(it), 0));
+      const executed = round2(list.reduce((acc, it) => acc + itemExecuted(it), 0));
+      const pct = grandTotal > 0 ? round2((planned / grandTotal) * 100) : 0;
+      const execPct = planned > 0 ? round2((executed / planned) * 100) : 0;
       return {
         area,
         label: GASTOS_MACRO_AREAS[area].shortLabel,
         count: list.length,
-        total,
+        planned,
+        executed,
         pct,
+        execPct,
         color: MACRO_COLORS[area],
       };
     });
 
-    // 4. Participación por Grupo Presupuestario (52..61)
-    const groupMap = new Map<string, { grp: string; nombre: string; total: number; count: number }>();
+    // Grupos Presupuestarios (52..61)
+    const groupMap = new Map<
+      string,
+      { grp: string; nombre: string; planned: number; executed: number; count: number }
+    >();
     for (const it of scopedItems) {
       const cur = groupMap.get(it.grp) || {
         grp: it.grp,
         nombre: GROUP_LABELS[it.grp]?.short || `${it.grp} · ${it.grupoNombre}`,
-        total: 0,
+        planned: 0,
+        executed: 0,
         count: 0,
       };
-      cur.total = round2(cur.total + itemAmount(it));
+      cur.planned = round2(cur.planned + itemPlanned(it));
+      cur.executed = round2(cur.executed + itemExecuted(it));
       cur.count += 1;
       groupMap.set(it.grp, cur);
     }
     const byGroup = Array.from(groupMap.values())
       .map((g) => ({
         ...g,
-        pct: grandTotal > 0 ? round2((g.total / grandTotal) * 100) : 0,
+        pct: grandTotal > 0 ? round2((g.planned / grandTotal) * 100) : 0,
+        execPct: g.planned > 0 ? round2((g.executed / g.planned) * 100) : 0,
         barColor: GROUP_LABELS[g.grp]?.color || 'bg-[#002f6c]',
       }))
-      .sort((a, b) => b.total - a.total);
-
-    // 5. Top 10 Partidas / Cuentas (CNT)
-    const partidaMap = new Map<
-      string,
-      { cnt: string; cuenta: string; grp: string; total: number; count: number }
-    >();
-    for (const it of scopedItems) {
-      const cur = partidaMap.get(it.cnt) || {
-        cnt: it.cnt,
-        cuenta: it.cuentaNombre,
-        grp: it.grp,
-        total: 0,
-        count: 0,
-      };
-      cur.total = round2(cur.total + itemAmount(it));
-      cur.count += 1;
-      partidaMap.set(it.cnt, cur);
-    }
-    const topPartidas = Array.from(partidaMap.values())
-      .map((p) => ({
-        ...p,
-        pct: grandTotal > 0 ? round2((p.total / grandTotal) * 100) : 0,
-      }))
-      .sort((a, b) => b.total - a.total)
-      .slice(0, 10);
-
-    // 6. Distribución por Sistema Eléctrico de ENDE DEORURO
-    const sysMap = new Map<string, { sistema: string; total: number; count: number }>();
-    for (const it of scopedItems) {
-      const cur = sysMap.get(it.sistema) || { sistema: it.sistema, total: 0, count: 0 };
-      cur.total = round2(cur.total + itemAmount(it));
-      cur.count += 1;
-      sysMap.set(it.sistema, cur);
-    }
-    const bySistema = Array.from(sysMap.values())
-      .map((s) => ({
-        ...s,
-        pct: grandTotal > 0 ? round2((s.total / grandTotal) * 100) : 0,
-      }))
-      .sort((a, b) => b.total - a.total);
-
-    // 7. Ranking de Unidades Organizacionales vs. Tope Presupuestario
-    const unitMap = new Map<
-      string,
-      {
-        code: string;
-        name: string;
-        macroArea: GastosMacroArea;
-        total: number;
-        neto: number;
-        bruto: number;
-        count: number;
-      }
-    >();
-    for (const it of scopedItems) {
-      const cur = unitMap.get(it.unitCode) || {
-        code: it.unitCode,
-        name: it.unitName,
-        macroArea: it.macroArea,
-        total: 0,
-        neto: 0,
-        bruto: 0,
-        count: 0,
-      };
-      cur.total = round2(cur.total + itemAmount(it));
-      cur.neto = round2(cur.neto + it.totalNeto87);
-      cur.bruto = round2(cur.bruto + it.totalBruto100);
-      cur.count += 1;
-      unitMap.set(it.unitCode, cur);
-    }
-    const byUnit = Array.from(unitMap.values())
-      .map((u) => {
-        const tope = Number(workspace.topesPorUnidad[u.code] || 0);
-        const compared = workspace.taxMode === 'NETO_87_A_100' ? u.neto : u.bruto;
-        const pctOfTotal = grandTotal > 0 ? round2((u.total / grandTotal) * 100) : 0;
-        const pctOfTope = tope > 0 ? round2((compared / tope) * 100) : 0;
-        return {
-          ...u,
-          tope,
-          pctOfTotal,
-          pctOfTope,
-          exceedsTope: tope > 0 && compared > tope + 0.05,
-        };
-      })
-      .sort((a, b) => b.total - a.total);
-
-    // 8. Desglose por Tipo de Proceso y Estado de Validación
-    const byProceso = (['RECURRENTE', 'NUEVO', 'CONTINUIDAD'] as const).map((proc) => {
-      const list = scopedItems.filter((i) => i.proceso === proc);
-      const total = round2(list.reduce((a, b) => a + itemAmount(b), 0));
-      const pct = grandTotal > 0 ? round2((total / grandTotal) * 100) : 0;
-      return { proc, count: list.length, total, pct };
-    });
-
-    const approvedOrValidatedAmt = round2(
-      scopedItems
-        .filter((i) => i.status === 'Aprobado Corporación' || i.status === 'Validado')
-        .reduce((a, b) => a + itemAmount(b), 0)
-    );
-    const readinessPct =
-      grandTotal > 0 ? Math.round((approvedOrValidatedAmt / grandTotal) * 100) : 0;
+      .sort((a, b) => b.planned - a.planned);
 
     return {
       grandTotal,
-      grandNeto,
+      grandExecuted,
+      grandPending,
+      globalExecPct,
       grandBruto,
       avgMonthly,
+      displayedAreas,
+      areaProfiles,
+      topBuyerArea,
+      bestExecutorArea,
+      laggingAreasCount,
+      topPartidas,
+      topSpendPartida,
       monthlySeries,
       maxMonthVal,
       peakMonth,
-      lowestActiveMonth,
-      quarters,
-      topQuarter,
       byMacro,
       byGroup,
-      topPartidas,
-      bySistema,
-      byUnit,
-      byProceso,
-      readinessPct,
     };
-  }, [scopedItems, metricBase, workspace.topesPorUnidad, workspace.taxMode]);
+  }, [scopedItems, metricBase, sortAreasBy, workspace.topesPorUnidad, workspace.taxMode]);
 
-  // Geometría SVG para el gráfico Donut de Macro-Áreas
   const donutSegments = useMemo(() => {
     const radius = 56;
     const circumference = 2 * Math.PI * radius;
@@ -311,19 +428,34 @@ export default function GastosEstadisticasView({
     });
   }, [stats.byMacro]);
 
+  const spotlightArea = useMemo(() => {
+    if (selectedUnitSpotlight === 'ALL') return null;
+    return stats.areaProfiles.find((a) => a.code === selectedUnitSpotlight) || null;
+  }, [selectedUnitSpotlight, stats.areaProfiles]);
+
+  const spotlightItems = useMemo(() => {
+    if (!spotlightArea) return [];
+    return scopedItems
+      .filter((i) => i.unitCode === spotlightArea.code)
+      .sort((a, b) => itemExecuted(b) - itemExecuted(a) || itemPlanned(b) - itemPlanned(a));
+  }, [spotlightArea, scopedItems, metricBase]);
+
   return (
     <div className="space-y-5" style={{ fontFamily: GASTOS_TAHOMA_FONT }}>
-      {/* BARRA DE FILTROS Y EXPORTACIÓN DEL TABLERO ESTADÍSTICO */}
+      {/* BARRA DE CONTROLES Y EXPORTACIÓN */}
       <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-bold uppercase text-[#001e47] flex items-center gap-1.5 mr-1">
             <BarChart3 className="w-4 h-4 text-amber-500" />
-            <span>Analítica Ejecutiva:</span>
+            <span>Control de Compras y Ejecución:</span>
           </span>
 
           <select
             value={filterMacro}
-            onChange={(e) => setFilterMacro(e.target.value as GastosMacroArea | 'ALL')}
+            onChange={(e) => {
+              setFilterMacro(e.target.value as GastosMacroArea | 'ALL');
+              setSelectedUnitSpotlight('ALL');
+            }}
             className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-[#001e47] cursor-pointer"
           >
             <option value="ALL">Toda la Empresa (ADM + COM + OP)</option>
@@ -355,7 +487,7 @@ export default function GastosEstadisticasView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Base 100% Corporación
+              100% Corporación
             </button>
             <button
               type="button"
@@ -366,7 +498,7 @@ export default function GastosEstadisticasView({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Base 87% Neto
+              87% Neto
             </button>
           </div>
         </div>
@@ -376,7 +508,7 @@ export default function GastosEstadisticasView({
             type="button"
             onClick={() => void downloadEstadisticasEjecutivasExcel(workspace)}
             className="flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-2 rounded-xl text-xs font-bold shadow-sm cursor-pointer"
-            title="Descargar informe estadístico en Excel (Mensual, Grupos, Top Partidas y Unidades)"
+            title="Descargar Excel con Ranking de Quién Compra Más, Ejecución Real y En Qué Gasta Cada Área"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-amber-300" />
             <span>Excel Estadístico</span>
@@ -388,7 +520,7 @@ export default function GastosEstadisticasView({
             className="flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-4 py-2 rounded-xl text-xs font-bold border border-amber-400/50 shadow-sm cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5 text-amber-300" />
-            <span>Imprimir Reporte Gerencial</span>
+            <span>Imprimir Informe</span>
           </button>
         </div>
       </div>
@@ -403,14 +535,12 @@ export default function GastosEstadisticasView({
           />
           <div>
             <h2 className="text-base font-bold uppercase text-[#001e47]">
-              ENDE DEORURO S.A. · REPORTE ESTADÍSTICO EJECUTIVO DE PRESUPUESTO DE GASTOS{' '}
+              ENDE DEORURO S.A. · DIAGNÓSTICO DE COMPRAS, EJECUCIÓN Y GASTO POR ÁREA{' '}
               {workspace.fiscalYear}
             </h2>
             <p className="text-xs font-semibold text-slate-600">
-              {workspace.versionName} · Base de análisis:{' '}
-              {metricBase === 'BRUTO_100'
-                ? '100% Presupuesto Corporación (/ 0.87)'
-                : '87% Valor Neto'}
+              {workspace.versionName} · Quién compra más, nivel de ejecución real y en qué gasta cada
+              unidad
             </p>
           </div>
         </div>
@@ -423,161 +553,590 @@ export default function GastosEstadisticasView({
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center space-y-2">
           <BarChart3 className="w-10 h-10 text-slate-300 mx-auto" />
           <p className="text-sm font-bold text-slate-700">
-            No hay gastos registrados en el filtro actual para graficar estadísticas.
+            No hay gastos registrados en este filtro para calcular estadísticas.
           </p>
         </div>
       ) : (
         <>
           {/* =============================================================== */}
-          {/* 1. RESUMEN DE INDICADORES CLAVE DE GERENCIA                     */}
+          {/* LAS 3 RESPUESTAS EJECUTIVAS DIRECTAS ARRIBA DEL TODO            */}
           {/* =============================================================== */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div className="bg-gradient-to-br from-[#001e47] to-[#003876] text-white rounded-2xl p-4 border border-amber-400/50 shadow-sm">
-              <span className="text-[10.5px] font-bold uppercase text-amber-300">
-                {metricBase === 'BRUTO_100'
-                  ? 'Presupuesto Total (100% Corp.)'
-                  : 'Presupuesto Total (87% Neto)'}
-              </span>
-              <p className="text-xl font-bold mt-1">Bs. {formatBs(stats.grandTotal)}</p>
-              <p className="text-[10.5px] text-blue-200 mt-2 pt-2 border-t border-white/15">
-                Promedio mensual: <b>Bs. {formatBs(stats.avgMonthly)}</b>/mes
-              </p>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {/* RESPUESTA 1: ¿QUÉ ÁREA COMPRA MÁS? */}
+            <div className="bg-gradient-to-br from-[#001e47] to-[#003876] text-white rounded-2xl p-5 border-2 border-amber-400/70 shadow-md flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider bg-amber-400/20 text-amber-300 px-2.5 py-0.5 rounded-full border border-amber-400/40">
+                    1. ¿Qué Área Compra Más?
+                  </span>
+                  <ShoppingCart className="w-5 h-5 text-amber-300" />
+                </div>
+                {stats.topBuyerArea && (
+                  <>
+                    <h3 className="text-base sm:text-lg font-bold text-white mt-2.5 leading-snug">
+                      {stats.topBuyerArea.name}{' '}
+                      <span className="text-amber-300 text-xs">({stats.topBuyerArea.code})</span>
+                    </h3>
+                    <div className="mt-2 space-y-0.5">
+                      <p className="text-lg font-bold text-amber-300">
+                        Comprado / Ejecutado: Bs. {formatBs(stats.topBuyerArea.executed)}
+                      </p>
+                      <p className="text-xs text-blue-100">
+                        Presupuestado: <b>Bs. {formatBs(stats.topBuyerArea.planned)}</b> (
+                        {stats.topBuyerArea.shareOfCompanyPlanned}% de toda la empresa)
+                      </p>
+                    </div>
+                  </>
+                )}
+              </div>
+              {stats.topBuyerArea?.mainRubro && (
+                <p className="text-[11px] text-blue-200 mt-3 pt-2.5 border-t border-white/15">
+                  Su principal compra:{' '}
+                  <b className="text-white">{stats.topBuyerArea.mainRubro.cuenta}</b>
+                </p>
+              )}
             </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-[10.5px] font-bold uppercase text-slate-500">
-                  Mes Pico de Desembolso
-                </span>
-                <Calendar className="w-4 h-4 text-amber-500" />
+            {/* RESPUESTA 2: ¿SÍ EJECUTA O NO EJECUTA? */}
+            <div className="bg-white rounded-2xl p-5 border-2 border-slate-200 shadow-sm flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-900 px-2.5 py-0.5 rounded-full border border-emerald-300">
+                    2. ¿Sí Ejecuta su Presupuesto?
+                  </span>
+                  <Target className="w-5 h-5 text-emerald-700" />
+                </div>
+
+                <div className="flex items-baseline gap-2.5 mt-2.5">
+                  <span
+                    className={`text-2xl font-bold ${
+                      stats.globalExecPct >= 75
+                        ? 'text-emerald-700'
+                        : stats.globalExecPct >= 30
+                        ? 'text-amber-700'
+                        : 'text-red-700'
+                    }`}
+                  >
+                    {stats.globalExecPct}%
+                  </span>
+                  <span className="text-xs font-bold text-slate-700">
+                    Ejecutado Global (Bs. {formatBs(stats.grandExecuted)})
+                  </span>
+                </div>
+
+                <div className="h-3 bg-slate-200 rounded-full overflow-hidden mt-2">
+                  <div
+                    className={`h-full rounded-full ${
+                      stats.globalExecPct >= 75
+                        ? 'bg-emerald-600'
+                        : stats.globalExecPct >= 30
+                        ? 'bg-amber-500'
+                        : 'bg-red-600'
+                    }`}
+                    style={{ width: `${Math.min(100, stats.globalExecPct)}%` }}
+                  />
+                </div>
+                <p className="text-xs text-slate-600 mt-2">
+                  Saldo pendiente sin ejecutar:{' '}
+                  <b className="text-slate-900">Bs. {formatBs(stats.grandPending)}</b>
+                </p>
               </div>
-              <p className="text-base font-bold text-[#001e47] mt-1">
-                {stats.peakMonth.label} ({stats.peakMonth.pct}%)
-              </p>
-              <p className="text-xs font-bold text-slate-700">
-                Bs. {formatBs(stats.peakMonth.total)}
-              </p>
-              <p className="text-[10px] text-slate-500 mt-1.5 pt-1.5 border-t border-slate-100">
-                Trimestre más alto: <b>{stats.topQuarter.id}</b> ({stats.topQuarter.pct}%)
-              </p>
+
+              <div className="text-[11px] text-slate-600 mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between">
+                <span>
+                  Mejor ejecución:{' '}
+                  <b className="text-emerald-800">
+                    {stats.bestExecutorArea
+                      ? `${stats.bestExecutorArea.code} (${stats.bestExecutorArea.execPct}%)`
+                      : '—'}
+                  </b>
+                </span>
+                {stats.laggingAreasCount > 0 && (
+                  <span className="text-red-700 font-bold">
+                    {stats.laggingAreasCount} área(s) &lt; 30%
+                  </span>
+                )}
+              </div>
             </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-[10.5px] font-bold uppercase text-slate-500">
-                  Partida de Mayor Impacto
-                </span>
-                <Award className="w-4 h-4 text-[#002f6c]" />
-              </div>
-              {stats.topPartidas[0] ? (
-                <>
-                  <p className="text-xs font-bold text-[#001e47] mt-1 line-clamp-1">
-                    {stats.topPartidas[0].cnt} · {stats.topPartidas[0].cuenta}
-                  </p>
-                  <p className="text-sm font-bold text-slate-900 mt-0.5">
-                    Bs. {formatBs(stats.topPartidas[0].total)}{' '}
-                    <span className="text-xs text-amber-700">({stats.topPartidas[0].pct}%)</span>
-                  </p>
-                  <p className="text-[10px] text-slate-500 mt-1.5 pt-1.5 border-t border-slate-100">
-                    Concentra {stats.topPartidas[0].count} requerimiento(s)
-                  </p>
-                </>
-              ) : null}
-            </div>
+            {/* RESPUESTA 3: ¿EN QUÉ GASTA MÁS? */}
+            <div className="bg-white rounded-2xl p-5 border-2 border-slate-200 shadow-sm flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[10.5px] font-bold uppercase tracking-wider bg-amber-100 text-amber-950 px-2.5 py-0.5 rounded-full border border-amber-300">
+                    3. ¿En Qué Gasta Más?
+                  </span>
+                  <Flame className="w-5 h-5 text-amber-600" />
+                </div>
 
-            <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-[10.5px] font-bold uppercase text-slate-500">
-                  Madurez para Corporación
-                </span>
-                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                {stats.topSpendPartida && (
+                  <>
+                    <h3 className="text-sm sm:text-base font-bold text-[#001e47] mt-2.5 leading-snug">
+                      {stats.topSpendPartida.cuenta}
+                    </h3>
+                    <p className="text-xs font-mono font-bold text-slate-500">
+                      Cuenta {stats.topSpendPartida.cnt} · Grupo {stats.topSpendPartida.grp}
+                    </p>
+                    <div className="mt-2 space-y-0.5">
+                      <p className="text-base font-bold text-slate-900">
+                        Presupuestado: Bs. {formatBs(stats.topSpendPartida.planned)}{' '}
+                        <span className="text-xs text-amber-700">
+                          ({stats.topSpendPartida.pctPlanned}%)
+                        </span>
+                      </p>
+                      <p className="text-xs font-bold text-emerald-800">
+                        Comprado Real: Bs. {formatBs(stats.topSpendPartida.executed)} (
+                        {stats.topSpendPartida.execPct}% ejecutado)
+                      </p>
+                    </div>
+                  </>
+                )}
               </div>
-              <p className="text-xl font-bold text-emerald-800 mt-1">{stats.readinessPct}%</p>
-              <div className="h-2 bg-slate-200 rounded-full overflow-hidden mt-1.5">
-                <div
-                  className="h-full bg-emerald-600 rounded-full"
-                  style={{ width: `${Math.min(100, stats.readinessPct)}%` }}
-                />
-              </div>
-              <p className="text-[10px] text-slate-500 mt-1.5">
-                Del presupuesto ya está Validado o Aprobado
-              </p>
+              {stats.topPartidas[1] && (
+                <p className="text-[11px] text-slate-500 mt-3 pt-2.5 border-t border-slate-100 truncate">
+                  2° mayor gasto: <b className="text-slate-800">{stats.topPartidas[1].cuenta}</b> (
+                  {stats.topPartidas[1].pctPlanned}%)
+                </p>
+              )}
             </div>
           </div>
 
           {/* =============================================================== */}
-          {/* 2. GRÁFICO DE FLUJO MENSUAL APILADO (ENE - DIC) + TRIMESTRES    */}
+          {/* BLOQUE PRINCIPAL: RADIOGRAFÍA ÁREA POR ÁREA                     */}
+          {/* (¿QUIÉN COMPRA MÁS, SÍ EJECUTA Y EN QUÉ GASTA CADA ÁREA?)       */}
+          {/* =============================================================== */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-[#001e47] flex items-center gap-2">
+                  <ShoppingCart className="w-4 h-4 text-[#002f6c]" />
+                  <span>
+                    Radiografía por Área: ¿Quién Compra Más, Si Ejecuta y En Qué Gasta Más?
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-600">
+                  Haz clic en cualquier área para abrir su lupa detallada de compras, o cambia el
+                  orden del ranking a la derecha.
+                </p>
+              </div>
+
+              <div className="inline-flex rounded-xl border border-slate-300 bg-white p-0.5 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => setSortAreasBy('EJECUTADO')}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    sortAreasBy === 'EJECUTADO'
+                      ? 'bg-[#002f6c] text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Ordenar por Compras Ejecutadas
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSortAreasBy('PRESUPUESTADO')}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    sortAreasBy === 'PRESUPUESTADO'
+                      ? 'bg-[#002f6c] text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Ordenar por Presupuesto
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#001e47] text-white uppercase text-[10.5px] border-b-2 border-amber-400">
+                    <th className="py-3 px-3">#</th>
+                    <th className="py-3 px-3">Área / Unidad ENDE DEORURO</th>
+                    <th className="py-3 px-3 text-right">Presupuestado</th>
+                    <th className="py-3 px-3 text-right">Comprado Real (Ejecutado)</th>
+                    <th className="py-3 px-3">¿Sí Ejecuta? (% y Saldo)</th>
+                    <th className="py-3 px-3">¿En Qué Gasta Más esta Área?</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {stats.displayedAreas.map((u, idx) => {
+                    const isSelected = selectedUnitSpotlight === u.code;
+                    return (
+                      <tr
+                        key={u.code}
+                        onClick={() =>
+                          setSelectedUnitSpotlight(isSelected ? 'ALL' : u.code)
+                        }
+                        className={`cursor-pointer transition align-top ${
+                          isSelected ? 'bg-amber-50/80' : 'hover:bg-blue-50/40'
+                        }`}
+                        title="Haz clic para ver el detalle completo de compras de esta área"
+                      >
+                        <td className="py-3 px-3 font-bold text-slate-500">
+                          {idx === 0 ? (
+                            <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-400 text-[#001e47] font-bold text-[11px]">
+                              1°
+                            </span>
+                          ) : (
+                            `${idx + 1}°`
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded border ${
+                                GASTOS_MACRO_AREAS[u.macroArea].badgeClass
+                              }`}
+                            >
+                              {u.macroArea}
+                            </span>
+                            <span className="font-bold text-slate-900">{u.name}</span>
+                          </div>
+                          <div className="text-[10.5px] text-slate-500 mt-0.5">
+                            Código <b>{u.code}</b> · {u.count} requerimiento(s) ·{' '}
+                            <b>{u.shareOfCompanyPlanned}%</b> del presupuesto empresa
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <div className="font-bold text-slate-800">
+                            Bs. {formatBs(u.planned)}
+                          </div>
+                          {u.tope > 0 && (
+                            <div
+                              className={`text-[10px] font-bold ${
+                                u.exceedsTope ? 'text-red-700' : 'text-slate-500'
+                              }`}
+                            >
+                              Tope: {formatBs(u.tope)} ({u.pctOfTope}%)
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <div className="font-bold text-emerald-800 text-xs">
+                            Bs. {formatBs(u.executed)}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {u.shareOfCompanyExecuted}% de las compras reales
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 min-w-[190px]">
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${u.execBadge.badgeClass}`}
+                            >
+                              {u.execBadge.shortLabel} · {u.execPct}%
+                            </span>
+                          </div>
+                          <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${u.execBadge.barClass}`}
+                              style={{ width: `${Math.min(100, u.execPct)}%` }}
+                            />
+                          </div>
+                          <div className="text-[10px] text-slate-500 mt-1">
+                            Sin ejecutar: <b className="text-slate-700">Bs. {formatBs(u.pending)}</b>
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 max-w-[320px]">
+                          <div className="space-y-1">
+                            {u.topRubros.slice(0, 2).map((r, rIdx) => (
+                              <div key={r.cnt} className="text-[11px] leading-snug">
+                                <span className="font-bold text-[#002f6c]">
+                                  {rIdx + 1}° {r.cuenta}
+                                </span>{' '}
+                                <span className="text-slate-600 font-semibold">
+                                  ({r.pctWithinArea}% · Bs. {formatBs(r.planned)})
+                                </span>
+                              </div>
+                            ))}
+                            {u.biggestItem && (
+                              <div className="text-[10px] text-slate-500 truncate pt-0.5">
+                                Compra mayor: <i>{u.biggestItem.item}</i>
+                              </div>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {/* LUPA DETALLADA AL HACER CLIC EN UN ÁREA ESPECÍFICA */}
+            {spotlightArea && (
+              <div className="p-5 bg-amber-50/70 border-t-2 border-amber-400 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase bg-[#001e47] text-amber-300 px-2.5 py-0.5 rounded-full">
+                      Lupa de Compras del Área Seleccionada
+                    </span>
+                    <h4 className="text-sm font-bold text-[#001e47] mt-1">
+                      {spotlightArea.name} ({spotlightArea.code}) — Ejecución:{' '}
+                      {spotlightArea.execPct}% (Comprado: Bs. {formatBs(spotlightArea.executed)} de
+                      Bs. {formatBs(spotlightArea.planned)})
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedUnitSpotlight('ALL')}
+                    className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer print:hidden"
+                  >
+                    Cerrar lupa
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {spotlightItems.map((it) => (
+                    <div
+                      key={it.id}
+                      className="bg-white rounded-xl border border-amber-300/80 p-3 flex items-start justify-between gap-3 shadow-sm"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[10.5px] font-bold text-[#002f6c]">
+                          {it.cnt} · {it.cuentaNombre}
+                        </div>
+                        <div className="text-xs font-bold text-slate-900 mt-0.5">
+                          {it.descripcion}
+                        </div>
+                        <div className="text-[11px] text-slate-600">Ítem: {it.item}</div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-xs font-bold text-emerald-800">
+                          Ejec: Bs. {formatBs(itemExecuted(it))}
+                        </div>
+                        <div className="text-[10.5px] text-slate-500">
+                          Ppto: Bs. {formatBs(itemPlanned(it))} ({it.porcentajeEjecucion}%)
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* =============================================================== */}
+          {/* RANKING DETALLADO: ¿EN QUÉ SE GASTA MÁS EN TODA LA EMPRESA?     */}
+          {/* =============================================================== */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3.5">
+              <div>
+                <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
+                  <Award className="w-4 h-4 text-amber-500" />
+                  <span>Ranking General: ¿En Qué Rubros / Partidas Se Gasta Más?</span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Comparativo entre monto presupuestado (barra gris/azul) y compras reales
+                  ejecutadas (barra verde).
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                {stats.topPartidas.slice(0, 10).map((pt, idx) => {
+                  const maxRef = Math.max(...stats.topPartidas.map((x) => x.planned), 1);
+                  const plannedWidth = Math.max(4, (pt.planned / maxRef) * 100);
+                  const execWithinPlanned = Math.min(100, pt.execPct);
+
+                  return (
+                    <div
+                      key={pt.cnt}
+                      className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-xs gap-2">
+                        <span className="font-bold text-slate-900 truncate">
+                          <span className="text-amber-700 mr-1.5">#{idx + 1}</span>
+                          <span className="font-mono text-[#002f6c] mr-1.5">{pt.cnt}</span>
+                          {pt.cuenta}
+                        </span>
+                        <span className="text-[11px] font-bold text-slate-600 shrink-0">
+                          {pt.pctPlanned}% del total
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between text-[11px] gap-2">
+                        <span className="text-slate-700">
+                          Presupuestado: <b>Bs. {formatBs(pt.planned)}</b> ({pt.unitsCount} área(s))
+                        </span>
+                        <span className="text-emerald-800 font-bold">
+                          Comprado: Bs. {formatBs(pt.executed)} ({pt.execPct}%)
+                        </span>
+                      </div>
+
+                      <div className="h-2.5 bg-slate-200 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-blue-200 rounded-full overflow-hidden"
+                          style={{ width: `${plannedWidth}%` }}
+                        >
+                          <div
+                            className="h-full bg-emerald-600 rounded-full"
+                            style={{ width: `${execWithinPlanned}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Donut Macro-Áreas + Grupos Presupuestarios con su % de Ejecución */}
+            <div className="space-y-4">
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3.5">
+                <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
+                  <PieChart className="w-4 h-4 text-purple-700" />
+                  <span>Compras y Ejecución por Macro-Área (OP vs. ADM vs. COM)</span>
+                </h3>
+
+                <div className="flex flex-col sm:flex-row items-center gap-5">
+                  <div className="relative w-36 h-36 shrink-0">
+                    <svg viewBox="0 0 140 140" className="w-full h-full -rotate-90">
+                      <circle
+                        cx="70"
+                        cy="70"
+                        r="56"
+                        fill="transparent"
+                        stroke="#e2e8f0"
+                        strokeWidth="18"
+                      />
+                      {donutSegments.map((seg) => (
+                        <circle
+                          key={seg.area}
+                          cx="70"
+                          cy="70"
+                          r={seg.radius}
+                          fill="transparent"
+                          stroke={seg.color.hex}
+                          strokeWidth="18"
+                          strokeDasharray={seg.strokeDasharray}
+                          strokeDashoffset={seg.strokeDashoffset}
+                        />
+                      ))}
+                    </svg>
+                    <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
+                      <span className="text-[10px] font-bold uppercase text-slate-500">
+                        Ejecutado
+                      </span>
+                      <span className="text-sm font-bold text-emerald-800">
+                        {stats.globalExecPct}%
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 w-full space-y-2">
+                    {stats.byMacro.map((m) => (
+                      <div
+                        key={m.area}
+                        className={`p-2.5 rounded-xl border border-slate-200 ${m.color.light}`}
+                      >
+                        <div className="flex items-center justify-between text-xs font-bold">
+                          <span className={`flex items-center gap-1.5 ${m.color.text}`}>
+                            <span className={`w-2.5 h-2.5 rounded-full ${m.color.bg}`} />
+                            {m.label}
+                          </span>
+                          <span className="text-slate-900">{m.pct}% del ppto.</span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] mt-1">
+                          <span className="font-semibold text-slate-700">
+                            Ppto: Bs. {formatBs(m.planned)}
+                          </span>
+                          <span className="font-bold text-emerald-800">
+                            Ejec: Bs. {formatBs(m.executed)} ({m.execPct}%)
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
+                <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-[#002f6c]" />
+                  <span>Gasto por Grupo Presupuestario (Materiales, Servicios, EPP...)</span>
+                </h3>
+                <div className="space-y-2.5">
+                  {stats.byGroup.map((g) => (
+                    <div key={g.grp} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-800 truncate pr-2">{g.nombre}</span>
+                        <span className="font-bold text-[#001e47] whitespace-nowrap">
+                          Bs. {formatBs(g.planned)} ({g.pct}%) ·{' '}
+                          <span className="text-emerald-700">Ejec {g.execPct}%</span>
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden border border-slate-200">
+                        <div
+                          className={`h-full rounded-full ${g.barColor}`}
+                          style={{ width: `${Math.max(2, g.pct)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* =============================================================== */}
+          {/* CURVA MENSUAL DE GASTOS PROGRAMADOS (ENE - DIC)                 */}
           {/* =============================================================== */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
                   <TrendingUp className="w-4 h-4 text-[#002f6c]" />
-                  <span>
-                    Curva Mensual de Gastos {workspace.fiscalYear} (Enero – Diciembre)
-                  </span>
+                  <span>Curva Mensual de Gastos {workspace.fiscalYear} (Enero – Diciembre)</span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Barras apiladas por Macro-Área · Pasa el cursor sobre cualquier mes para ver el
-                  desglose exacto.
+                  Mes de mayor desembolso programado: <b>{stats.peakMonth.label}</b> (Bs.{' '}
+                  {formatBs(stats.peakMonth.total)} · {stats.peakMonth.pct}%)
                 </p>
               </div>
-
               <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold">
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-sm bg-blue-600 inline-block" />
-                  Operación (OP)
+                  OP
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-sm bg-purple-600 inline-block" />
-                  Administración (ADM)
+                  ADM
                 </span>
                 <span className="inline-flex items-center gap-1.5">
                   <span className="w-3 h-3 rounded-sm bg-emerald-600 inline-block" />
-                  Comercial (COM)
+                  COM
                 </span>
               </div>
             </div>
 
-            {/* Detalle interactivo del mes seleccionado o mes pico */}
-            {(() => {
-              const focused =
-                hoveredMonthIdx !== null
-                  ? stats.monthlySeries[hoveredMonthIdx]
-                  : stats.peakMonth;
-              return (
-                <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="font-bold text-[#001e47]">
-                    {hoveredMonthIdx !== null ? 'Mes seleccionado:' : 'Mes pico automático:'}{' '}
-                    <span className="text-[#003876] uppercase">{focused.label}</span> — Bs.{' '}
-                    {formatBs(focused.total)} ({focused.pct}% del año)
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold">
-                    <span className="text-blue-800">OP: Bs. {formatBs(focused.op)}</span>
-                    <span className="text-purple-800">ADM: Bs. {formatBs(focused.adm)}</span>
-                    <span className="text-emerald-800">COM: Bs. {formatBs(focused.com)}</span>
-                  </div>
+            {hoveredMonthIdx !== null && (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="font-bold text-[#001e47]">
+                  {stats.monthlySeries[hoveredMonthIdx].label}: Bs.{' '}
+                  {formatBs(stats.monthlySeries[hoveredMonthIdx].total)} (
+                  {stats.monthlySeries[hoveredMonthIdx].pct}%)
                 </div>
-              );
-            })()}
+                <div className="flex gap-3 text-[11px] font-semibold">
+                  <span className="text-blue-800">
+                    OP: Bs. {formatBs(stats.monthlySeries[hoveredMonthIdx].op)}
+                  </span>
+                  <span className="text-purple-800">
+                    ADM: Bs. {formatBs(stats.monthlySeries[hoveredMonthIdx].adm)}
+                  </span>
+                  <span className="text-emerald-800">
+                    COM: Bs. {formatBs(stats.monthlySeries[hoveredMonthIdx].com)}
+                  </span>
+                </div>
+              </div>
+            )}
 
-            {/* Barras verticales apiladas de los 12 meses */}
-            <div className="pt-4 pb-1">
-              <div className="grid grid-cols-12 gap-1.5 sm:gap-2.5 items-end h-52 border-b-2 border-slate-300 px-1 relative">
-                {/* Línea punteada de promedio mensual */}
-                {stats.avgMonthly > 0 && stats.maxMonthVal > 0 && (
-                  <div
-                    className="absolute left-0 right-0 border-t-2 border-dashed border-amber-500/80 pointer-events-none z-10"
-                    style={{
-                      bottom: `${Math.min(100, (stats.avgMonthly / stats.maxMonthVal) * 100)}%`,
-                    }}
-                  >
-                    <span className="bg-amber-100 text-amber-950 border border-amber-400 text-[9.5px] font-bold px-1.5 py-0.5 rounded absolute right-1 -top-3">
-                      Prom: Bs. {formatBs(stats.avgMonthly)}
-                    </span>
-                  </div>
-                )}
-
+            <div className="pt-3">
+              <div className="grid grid-cols-12 gap-1.5 sm:gap-2.5 items-end h-44 border-b-2 border-slate-300 px-1 relative">
                 {stats.monthlySeries.map((m, idx) => {
                   const totalHeightPct =
                     stats.maxMonthVal > 0 ? Math.max(0, (m.total / stats.maxMonthVal) * 100) : 0;
@@ -591,22 +1150,16 @@ export default function GastosEstadisticasView({
                       key={m.key}
                       onMouseEnter={() => setHoveredMonthIdx(idx)}
                       onMouseLeave={() => setHoveredMonthIdx(null)}
-                      className="h-full flex flex-col justify-end items-center group cursor-pointer"
+                      className="h-full flex flex-col justify-end items-center cursor-pointer"
                     >
                       {m.total > 0 && (
-                        <span
-                          className={`text-[9.5px] font-bold mb-1 ${
-                            isPeak ? 'text-amber-700' : 'text-slate-600'
-                          }`}
-                        >
+                        <span className="text-[9.5px] font-bold mb-1 text-slate-600">
                           {m.pct}%
                         </span>
                       )}
                       <div
-                        className={`w-full max-w-[44px] rounded-t-lg overflow-hidden flex flex-col-reverse transition-all ${
-                          isPeak
-                            ? 'ring-2 ring-amber-400 shadow-md'
-                            : 'group-hover:ring-2 group-hover:ring-blue-400'
+                        className={`w-full max-w-[42px] rounded-t-lg overflow-hidden flex flex-col-reverse ${
+                          isPeak ? 'ring-2 ring-amber-400' : ''
                         }`}
                         style={{
                           height: m.total > 0 ? `${Math.max(4, totalHeightPct)}%` : '3px',
@@ -614,10 +1167,7 @@ export default function GastosEstadisticasView({
                         }}
                       >
                         {m.op > 0 && (
-                          <div
-                            className="bg-blue-600 w-full"
-                            style={{ height: `${opShare}%` }}
-                          />
+                          <div className="bg-blue-600 w-full" style={{ height: `${opShare}%` }} />
                         )}
                         {m.adm > 0 && (
                           <div
@@ -637,7 +1187,6 @@ export default function GastosEstadisticasView({
                 })}
               </div>
 
-              {/* Etiquetas inferiores de meses */}
               <div className="grid grid-cols-12 gap-1.5 sm:gap-2.5 px-1 pt-2 text-center">
                 {stats.monthlySeries.map((m) => (
                   <div key={m.key}>
@@ -649,306 +1198,14 @@ export default function GastosEstadisticasView({
                 ))}
               </div>
             </div>
-
-            {/* Resumen Trimestral (T1..T4) */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100">
-              {stats.quarters.map((q) => (
-                <div
-                  key={q.id}
-                  className="bg-slate-50 rounded-xl p-2.5 border border-slate-200 flex items-center justify-between"
-                >
-                  <div>
-                    <div className="text-[10.5px] font-bold text-slate-500">{q.id}</div>
-                    <div className="text-xs font-bold text-slate-900 mt-0.5">
-                      Bs. {formatBs(q.total)}
-                    </div>
-                  </div>
-                  <span className="text-xs font-bold text-[#002f6c] bg-blue-100 px-2 py-0.5 rounded-lg">
-                    {q.pct}%
-                  </span>
-                </div>
-              ))}
-            </div>
           </div>
 
-          {/* =============================================================== */}
-          {/* 3. DONUT DE MACRO-ÁREAS + GRUPOS PRESUPUESTARIOS CORPORACIÓN    */}
-          {/* =============================================================== */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Donut SVG Macro-Áreas + Tipo de Proceso */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
-              <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
-                <PieChart className="w-4 h-4 text-purple-700" />
-                <span>Distribución por Macro-Área y Tipo de Proceso</span>
-              </h3>
-
-              <div className="flex flex-col sm:flex-row items-center gap-6">
-                <div className="relative w-40 h-40 shrink-0">
-                  <svg viewBox="0 0 140 140" className="w-full h-full -rotate-90">
-                    <circle
-                      cx="70"
-                      cy="70"
-                      r="56"
-                      fill="transparent"
-                      stroke="#e2e8f0"
-                      strokeWidth="18"
-                    />
-                    {donutSegments.map((seg) => (
-                      <circle
-                        key={seg.area}
-                        cx="70"
-                        cy="70"
-                        r={seg.radius}
-                        fill="transparent"
-                        stroke={seg.color.hex}
-                        strokeWidth="18"
-                        strokeDasharray={seg.strokeDasharray}
-                        strokeDashoffset={seg.strokeDashoffset}
-                      />
-                    ))}
-                  </svg>
-                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
-                    <span className="text-[10px] font-bold uppercase text-slate-500">Total</span>
-                    <span className="text-xs font-bold text-[#001e47]">
-                      {scopedItems.length} ítems
-                    </span>
-                  </div>
-                </div>
-
-                <div className="flex-1 w-full space-y-2.5">
-                  {stats.byMacro.map((m) => (
-                    <div
-                      key={m.area}
-                      className={`p-2.5 rounded-xl border border-slate-200 ${m.color.light}`}
-                    >
-                      <div className="flex items-center justify-between text-xs font-bold">
-                        <span className={`flex items-center gap-1.5 ${m.color.text}`}>
-                          <span className={`w-2.5 h-2.5 rounded-full ${m.color.bg}`} />
-                          {m.label} ({m.count})
-                        </span>
-                        <span className="text-slate-900">{m.pct}%</span>
-                      </div>
-                      <div className="text-xs font-bold text-slate-800 mt-0.5">
-                        Bs. {formatBs(m.total)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Naturaleza del gasto: Recurrente vs Nuevo vs Continuidad */}
-              <div className="pt-3 border-t border-slate-200">
-                <div className="text-[11px] font-bold uppercase text-slate-500 mb-2">
-                  Clasificación por Naturaleza del Proceso
-                </div>
-                <div className="grid grid-cols-3 gap-2">
-                  {stats.byProceso.map((p) => (
-                    <div
-                      key={p.proc}
-                      className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-center"
-                    >
-                      <div className="text-[10px] font-bold text-slate-500">{p.proc}</div>
-                      <div className="text-xs font-bold text-[#001e47] mt-0.5">{p.pct}%</div>
-                      <div className="text-[10.5px] font-semibold text-slate-700">
-                        Bs. {formatBs(p.total)}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Grupos Presupuestarios (52, 54, 55, 57, 59, 61) */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3.5">
-              <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
-                <Layers className="w-4 h-4 text-[#002f6c]" />
-                <span>Ejecución por Grupo Presupuestario (Clasificador Corporación)</span>
-              </h3>
-
-              <div className="space-y-3">
-                {stats.byGroup.map((g) => (
-                  <div key={g.grp} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-bold text-slate-800 truncate pr-2">
-                        {g.nombre}{' '}
-                        <span className="text-[10.5px] text-slate-500">({g.count} ítems)</span>
-                      </span>
-                      <span className="font-bold text-[#001e47] whitespace-nowrap">
-                        Bs. {formatBs(g.total)}{' '}
-                        <span className="text-amber-700">({g.pct}%)</span>
-                      </span>
-                    </div>
-                    <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden border border-slate-200">
-                      <div
-                        className={`h-full rounded-full ${g.barColor}`}
-                        style={{ width: `${Math.max(2, g.pct)}%` }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* =============================================================== */}
-          {/* 4. TOP 10 PARTIDAS DE GASTO + SISTEMAS ELÉCTRICOS DE ORURO      */}
-          {/* =============================================================== */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {/* Top 10 Partidas / Cuentas */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
-              <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
-                <Award className="w-4 h-4 text-amber-500" />
-                <span>Top Partidas / Cuentas con Mayor Presupuesto</span>
-              </h3>
-
-              <div className="space-y-2.5">
-                {stats.topPartidas.map((pt, idx) => {
-                  const maxPt = stats.topPartidas[0]?.total || 1;
-                  const relWidth = Math.max(4, (pt.total / maxPt) * 100);
-                  return (
-                    <div key={pt.cnt} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs gap-2">
-                        <span className="font-bold text-slate-800 truncate">
-                          <span className="inline-block w-5 text-slate-400">#{idx + 1}</span>
-                          <span className="font-mono text-[#002f6c] mr-1.5">{pt.cnt}</span>
-                          {pt.cuenta}
-                        </span>
-                        <span className="font-bold text-slate-900 whitespace-nowrap">
-                          Bs. {formatBs(pt.total)} ({pt.pct}%)
-                        </span>
-                      </div>
-                      <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-gradient-to-r from-[#002f6c] to-blue-500 rounded-full"
-                          style={{ width: `${relWidth}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Distribución por Sistema Eléctrico de ENDE DEORURO */}
-            <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
-              <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-emerald-700" />
-                <span>Presupuesto por Sistema Eléctrico · ENDE DEORURO S.A.</span>
-              </h3>
-
-              <div className="space-y-2.5">
-                {stats.bySistema.map((sys) => {
-                  const maxSys = stats.bySistema[0]?.total || 1;
-                  const relWidth = Math.max(4, (sys.total / maxSys) * 100);
-                  return (
-                    <div
-                      key={sys.sistema}
-                      className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-[#001e47]">
-                          {sys.sistema}{' '}
-                          <span className="text-[10.5px] text-slate-500 font-semibold">
-                            ({sys.count} ítems)
-                          </span>
-                        </span>
-                        <span className="font-bold text-slate-900">
-                          Bs. {formatBs(sys.total)}{' '}
-                          <span className="text-emerald-800">({sys.pct}%)</span>
-                        </span>
-                      </div>
-                      <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
-                        <div
-                          className="h-full bg-gradient-to-r from-emerald-700 to-emerald-500 rounded-full"
-                          style={{ width: `${relWidth}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* =============================================================== */}
-          {/* 5. RANKING DE UNIDADES Y CUMPLIMIENTO DE TOPES                  */}
-          {/* =============================================================== */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-            <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[#001e47]">
-                Ranking de Unidades Solicitantes y Control de Topes Presupuestarios
-              </h3>
-              <span className="text-[11px] font-bold text-slate-500">
-                {stats.byUnit.length} unidad(es) activa(s)
-              </span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-[#001e47] text-white uppercase text-[10.5px]">
-                    <th className="py-2.5 px-4">#</th>
-                    <th className="py-2.5 px-4">Unidad ENDE DEORURO</th>
-                    <th className="py-2.5 px-4 text-center">Ítems</th>
-                    <th className="py-2.5 px-4 text-right">Presupuesto (Bs.)</th>
-                    <th className="py-2.5 px-4 text-right">% Empresa</th>
-                    <th className="py-2.5 px-4 text-right">Tope Asignado</th>
-                    <th className="py-2.5 px-4">Semáforo Tope</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {stats.byUnit.map((u, idx) => (
-                    <tr key={u.code} className="hover:bg-blue-50/30">
-                      <td className="py-2.5 px-4 font-bold text-slate-500">{idx + 1}</td>
-                      <td className="py-2.5 px-4">
-                        <span
-                          className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded border mr-1.5 ${
-                            GASTOS_MACRO_AREAS[u.macroArea].badgeClass
-                          }`}
-                        >
-                          {u.macroArea}
-                        </span>
-                        <span className="font-bold text-slate-900">{u.name}</span>{' '}
-                        <span className="text-[10.5px] text-[#002f6c] font-bold">({u.code})</span>
-                      </td>
-                      <td className="py-2.5 px-4 text-center font-bold">{u.count}</td>
-                      <td className="py-2.5 px-4 text-right font-bold text-[#001e47]">
-                        Bs. {formatBs(u.total)}
-                      </td>
-                      <td className="py-2.5 px-4 text-right font-semibold">{u.pctOfTotal}%</td>
-                      <td className="py-2.5 px-4 text-right font-semibold text-slate-600">
-                        {u.tope > 0 ? `Bs. ${formatBs(u.tope)}` : '—'}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        {u.tope <= 0 ? (
-                          <span className="text-[10.5px] text-slate-400">Sin tope</span>
-                        ) : u.exceedsTope ? (
-                          <span className="inline-flex items-center gap-1 text-[10.5px] font-bold text-red-700 bg-red-100 px-2 py-0.5 rounded-md">
-                            <AlertTriangle className="w-3 h-3" />
-                            Excedido ({u.pctOfTope}%)
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-[10.5px] font-bold text-emerald-800 bg-emerald-100 px-2 py-0.5 rounded-md">
-                            <CheckCircle2 className="w-3 h-3" />
-                            En margen ({u.pctOfTope}%)
-                          </span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* =============================================================== */}
-          {/* 6. COMPARATIVO HISTÓRICO ENTRE VERSIONES / REFORMULADOS         */}
-          {/* =============================================================== */}
+          {/* COMPARATIVO ENTRE VERSIONES SI EXISTEN 2 O MÁS */}
           {versions.length > 1 && (
             <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3">
               <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
                 <GitCompare className="w-4 h-4 text-[#002f6c]" />
-                <span>Comparativo de Evolución entre Versiones / Actualizaciones Guardadas</span>
+                <span>Comparativo entre Versiones / Actualizaciones Guardadas</span>
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {versions.map((v) => {
@@ -976,17 +1233,9 @@ export default function GastosEstadisticasView({
                       <p className="text-sm font-bold text-slate-900 mt-1">
                         100% Corp.: Bs. {formatBs(isCurrent ? stats.grandBruto : v.totalBruto100)}
                       </p>
-                      <p className="text-[10.5px] text-slate-500 mt-0.5">
-                        {v.itemsCount} ítems · {v.status}
-                      </p>
                       {!isCurrent && (
-                        <p
-                          className={`text-[10.5px] font-bold mt-1.5 ${
-                            diff > 0 ? 'text-amber-700' : diff < 0 ? 'text-emerald-700' : 'text-slate-500'
-                          }`}
-                        >
-                          Variación actual vs. esta versión: {diff >= 0 ? '+' : ''}Bs.{' '}
-                          {formatBs(diff)}
+                        <p className="text-[10.5px] font-bold text-slate-600 mt-1">
+                          Diferencia: {diff >= 0 ? '+' : ''}Bs. {formatBs(diff)}
                         </p>
                       )}
                     </div>

@@ -108,6 +108,8 @@ export interface GastosBudgetItem {
   cantidad: number;
   precioUnitario: number;
   meses: GastosMonthlySchedule;
+  montoEjecutado?: number; // Monto real comprado / ejecutado en Bs. (misma base que Total Ítem)
+  nroOrdenCompra?: string; // N° Orden de Compra / Contrato / Factura (opcional)
   justificacion: string;
   status: GastosItemStatus;
   updatedAt: string;
@@ -128,6 +130,12 @@ export interface GastosComputedItem extends GastosBudgetItem {
   mesesNeto87: GastosMonthlySchedule;
   totalNeto87: number;
   totalBruto100: number;
+  ejecutadoRaw: number;
+  ejecutadoNeto87: number;
+  ejecutadoBruto100: number;
+  saldoPorEjecutarNeto87: number;
+  saldoPorEjecutarBruto100: number;
+  porcentajeEjecucion: number;
 }
 
 export interface GastosConsolidatedRow {
@@ -788,6 +796,8 @@ export function createSampleEndeDeoruroItems(): GastosBudgetItem[] {
         mar: 6500,
         ago: 6500,
       },
+      montoEjecutado: 6500,
+      nroOrdenCompra: 'OC-TI-014/2027',
       justificacion: 'Continuidad operativa de estaciones de trabajo en oficinas ENDE DEORURO.',
       status: 'Validado',
       updatedAt: now,
@@ -809,6 +819,8 @@ export function createSampleEndeDeoruroItems(): GastosBudgetItem[] {
         abr: 57000,
         sep: 57000,
       },
+      montoEjecutado: 96900,
+      nroOrdenCompra: 'LP-SISO-002/2027',
       justificacion: 'Cumplimiento normativo SySO para personal técnico y operativo de ENDE DEORURO.',
       status: 'Aprobado Corporación',
       updatedAt: now,
@@ -826,6 +838,7 @@ export function createSampleEndeDeoruroItems(): GastosBudgetItem[] {
       cantidad: 50,
       precioUnitario: 480,
       meses: distributeQuarterly(24000),
+      montoEjecutado: 6000,
       justificacion: 'Campaña anual de control de pérdidas comerciales en Oruro.',
       status: 'Validado',
       updatedAt: now,
@@ -847,6 +860,8 @@ export function createSampleEndeDeoruroItems(): GastosBudgetItem[] {
         feb: 16800,
         jul: 16800,
       },
+      montoEjecutado: 33600,
+      nroOrdenCompra: 'OC-OP-029/2027',
       justificacion: 'Equipamiento para atención de emergencias en alimentadores urbanos de Oruro.',
       status: 'Aprobado Corporación',
       updatedAt: now,
@@ -864,6 +879,8 @@ export function createSampleEndeDeoruroItems(): GastosBudgetItem[] {
       cantidad: 12,
       precioUnitario: 4500,
       meses: distributeEqually12Months(54000),
+      montoEjecutado: 36000,
+      nroOrdenCompra: 'CONT-COMB-01/2027',
       justificacion: 'Recorridos de mantenimiento preventivo y correctivo en redes rurales.',
       status: 'Validado',
       updatedAt: now,
@@ -979,6 +996,18 @@ export function computeBudgetItem(
       ? round2(totalProgramadoAnual / 0.87)
       : totalProgramadoAnual;
 
+  const ejecutadoRaw = round2(Math.max(0, Number(item.montoEjecutado || 0)));
+  const ejecutadoNeto87 =
+    workspace.taxMode === 'NETO_87_A_100' ? ejecutadoRaw : round2(ejecutadoRaw * 0.87);
+  const ejecutadoBruto100 =
+    workspace.taxMode === 'NETO_87_A_100' ? round2(ejecutadoRaw / 0.87) : ejecutadoRaw;
+
+  const saldoPorEjecutarNeto87 = round2(Math.max(0, totalNeto87 - ejecutadoNeto87));
+  const saldoPorEjecutarBruto100 = round2(Math.max(0, totalBruto100 - ejecutadoBruto100));
+  const baseForPct = totalProgramadoAnual > 0 ? totalProgramadoAnual : totalCantidadPrecio;
+  const porcentajeEjecucion =
+    baseForPct > 0 ? round2((ejecutadoRaw / baseForPct) * 100) : 0;
+
   return {
     ...item,
     cco: center.cco,
@@ -995,6 +1024,12 @@ export function computeBudgetItem(
     mesesNeto87,
     totalNeto87,
     totalBruto100,
+    ejecutadoRaw,
+    ejecutadoNeto87,
+    ejecutadoBruto100,
+    saldoPorEjecutarNeto87,
+    saldoPorEjecutarBruto100,
+    porcentajeEjecucion,
   };
 }
 

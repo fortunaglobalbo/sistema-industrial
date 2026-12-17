@@ -110,6 +110,8 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
   const [formPrecio, setFormPrecio] = useState<string>('0');
   const [formMeses, setFormMeses] = useState<GastosMonthlySchedule>(emptyMonthlySchedule);
   const [formSingleMonth, setFormSingleMonth] = useState<GastosMonthKey>('mar');
+  const [formMontoEjecutado, setFormMontoEjecutado] = useState<string>('0');
+  const [formOrdenCompra, setFormOrdenCompra] = useState<string>('');
   const [formJustificacion, setFormJustificacion] = useState<string>('');
   const [formStatus, setFormStatus] = useState<GastosItemStatus>('Validado');
 
@@ -255,10 +257,17 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
     const unalignedCount = computedItems.filter((i) => !i.isCuadrado).length;
     const exceededUnitsCount = unitSummaries.filter((u) => u.exceedsTope).length;
     const activeUnitsCount = unitSummaries.filter((u) => u.itemsCount > 0).length;
+    const totalEjecutadoBruto100 = round2(
+      computedItems.reduce((a, b) => a + b.ejecutadoBruto100, 0)
+    );
+    const pctEjecucionGlobal =
+      totalBruto100 > 0 ? round2((totalEjecutadoBruto100 / totalBruto100) * 100) : 0;
 
     return {
       totalNeto87,
       totalBruto100,
+      totalEjecutadoBruto100,
+      pctEjecucionGlobal,
       admNeto,
       comNeto,
       opNeto,
@@ -466,6 +475,8 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
     setFormCantidad('1');
     setFormPrecio('0');
     setFormMeses(emptyMonthlySchedule());
+    setFormMontoEjecutado('0');
+    setFormOrdenCompra('');
     setFormJustificacion('');
     setFormStatus('Validado');
     setShowItemModal(true);
@@ -484,6 +495,8 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
     setFormCantidad(String(item.cantidad));
     setFormPrecio(String(item.precioUnitario));
     setFormMeses({ ...item.meses });
+    setFormMontoEjecutado(String(item.montoEjecutado || 0));
+    setFormOrdenCompra(item.nroOrdenCompra || '');
     setFormJustificacion(item.justificacion);
     setFormStatus(item.status);
     setShowItemModal(true);
@@ -589,6 +602,8 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       cantidad: formQtyNum,
       precioUnitario: formPriceNum,
       meses: finalMeses,
+      montoEjecutado: round2(Math.max(0, Number(formMontoEjecutado) || 0)),
+      nroOrdenCompra: formOrdenCompra.trim().toUpperCase(),
       justificacion: formJustificacion.trim(),
       status: formStatus,
       updatedAt: new Date().toISOString(),
@@ -671,6 +686,18 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       ...workspace,
       items: workspace.items.map((it) =>
         it.id === id ? { ...it, status: nextStatus, updatedAt: new Date().toISOString() } : it
+      ),
+    });
+  };
+
+  const handleQuickExecutedAmount = async (id: string, nextExecuted: number) => {
+    const cleanVal = round2(Math.max(0, nextExecuted));
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: workspace.items.map((it) =>
+        it.id === id
+          ? { ...it, montoEjecutado: cleanVal, updatedAt: new Date().toISOString() }
+          : it
       ),
     });
   };
@@ -917,16 +944,18 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase text-slate-500">
-              Cobertura ENDE DEORURO
+              Compras Ejecutadas Reales
             </span>
             <Building2 className="w-4 h-4 text-emerald-700" />
           </div>
-          <p className="text-xl font-bold text-slate-900 mt-1">
-            {computedItems.length} requerimiento(s)
+          <p className="text-xl font-bold text-emerald-800 mt-1">
+            Bs. {formatBs(globalStats.totalEjecutadoBruto100)}{' '}
+            <span className="text-xs font-bold text-[#002f6c]">
+              ({globalStats.pctEjecucionGlobal}%)
+            </span>
           </p>
           <p className="text-[10px] font-semibold text-slate-500 mt-2 pt-2 border-t border-slate-100">
-            {globalStats.activeUnitsCount} de {workspace.unidades.length} unidades con gastos ·{' '}
-            {consolidatedMatrix.length} partidas consolidadas
+            {computedItems.length} compras · {globalStats.activeUnitsCount} unidades activas
           </p>
         </div>
 
@@ -1232,10 +1261,10 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                   <thead>
                     <tr className="bg-[#001e47] text-white uppercase text-[10.5px] border-b-2 border-amber-400">
                       <th className="py-3 px-3">Área / Unidad / Código</th>
-                      <th className="py-3 px-3">Partida Presupuestaria</th>
+                      <th className="py-3 px-3">Partida (En qué gasta)</th>
                       <th className="py-3 px-3">Descripción e Ítem</th>
-                      <th className="py-3 px-3 text-right">Cant. × P/Unit.</th>
-                      <th className="py-3 px-3">Programación Ene–Dic</th>
+                      <th className="py-3 px-3 text-right">Presupuestado</th>
+                      <th className="py-3 px-3">Ejecución Real (Compra)</th>
                       <th className="py-3 px-3 text-right">100% Corp.</th>
                       <th className="py-3 px-3 text-center">Estado / Acciones</th>
                     </tr>
@@ -1298,23 +1327,83 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                           <div className="text-[10px] text-slate-500">
                             {it.cantidad} × Bs. {formatBs(it.precioUnitario)}
                           </div>
-                        </td>
-
-                        <td className="py-3 px-3 max-w-[220px]">
-                          <div className="text-[11px] font-semibold text-slate-800">
+                          <div className="text-[10px] text-slate-500 mt-0.5">
                             {summarizeActiveMonths(it.meses)}
                           </div>
-                          {it.isCuadrado ? (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 mt-1">
-                              <Check className="w-3 h-3" />
-                              Cuadrado: Bs. {formatBs(it.totalProgramadoAnual)}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-700 bg-red-100 px-2 py-0.5 rounded-md mt-1">
-                              <AlertTriangle className="w-3 h-3" />
-                              Dif: Bs. {formatBs(it.diferenciaCuadre)}
+                          {!it.isCuadrado && (
+                            <span className="inline-flex items-center gap-1 text-[9.5px] font-bold text-red-700 bg-red-100 px-1.5 py-0.5 rounded mt-0.5">
+                              Dif: {formatBs(it.diferenciaCuadre)}
                             </span>
                           )}
+                        </td>
+
+                        <td className="py-3 px-3 min-w-[185px]">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              defaultValue={it.ejecutadoRaw || ''}
+                              key={`${it.id}-${it.ejecutadoRaw}`}
+                              placeholder="0.00 ejecutado"
+                              onBlur={(e) => {
+                                const nextVal = Number(e.target.value) || 0;
+                                if (Math.abs(nextVal - it.ejecutadoRaw) > 0.01) {
+                                  void handleQuickExecutedAmount(it.id, nextVal);
+                                }
+                              }}
+                              className="w-24 px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-900 focus:outline-none focus:border-[#002f6c]"
+                              title="Monto real ejecutado / comprado (se guarda al salir de la casilla)"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleQuickExecutedAmount(
+                                  it.id,
+                                  it.totalProgramadoAnual > 0
+                                    ? it.totalProgramadoAnual
+                                    : it.totalCantidadPrecio
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[10px] font-bold cursor-pointer"
+                              title="Marcar compra ejecutada al 100%"
+                            >
+                              100%
+                            </button>
+                          </div>
+
+                          <div className="mt-1.5">
+                            <div className="flex items-center justify-between text-[10px] font-bold">
+                              <span
+                                className={
+                                  it.porcentajeEjecucion >= 75
+                                    ? 'text-emerald-700'
+                                    : it.porcentajeEjecucion > 0
+                                    ? 'text-amber-700'
+                                    : 'text-slate-400'
+                                }
+                              >
+                                {it.porcentajeEjecucion}% ejecutado
+                              </span>
+                              {it.nroOrdenCompra && (
+                                <span className="text-[9.5px] font-mono text-[#002f6c]">
+                                  {it.nroOrdenCompra}
+                                </span>
+                              )}
+                            </div>
+                            <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden mt-0.5">
+                              <div
+                                className={`h-full rounded-full ${
+                                  it.porcentajeEjecucion >= 75
+                                    ? 'bg-emerald-600'
+                                    : it.porcentajeEjecucion > 0
+                                    ? 'bg-amber-500'
+                                    : 'bg-slate-300'
+                                }`}
+                                style={{ width: `${Math.min(100, it.porcentajeEjecucion)}%` }}
+                              />
+                            </div>
+                          </div>
                         </td>
 
                         <td className="py-3 px-3 text-right whitespace-nowrap">
@@ -1390,8 +1479,8 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                         )}
                       </td>
                       <td className="py-3 px-3">
-                        Neto 87%: Bs.{' '}
-                        {formatBs(round2(filteredItems.reduce((a, b) => a + b.totalNeto87, 0)))}
+                        Ejecutado: Bs.{' '}
+                        {formatBs(round2(filteredItems.reduce((a, b) => a + b.ejecutadoRaw, 0)))}
                       </td>
                       <td className="py-3 px-3 text-right text-amber-300">
                         Bs.{' '}
@@ -2296,7 +2385,57 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                 </div>
               </div>
 
-              {/* Bloque 4: Solicitante, Estado y Justificación */}
+              {/* Bloque 4: Ejecución Real de Compra, Solicitante y Justificación */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 bg-emerald-50/60 border border-emerald-200 rounded-2xl p-3.5">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-emerald-900 mb-1">
+                    9. Monto Ejecutado / Comprado Real (Bs.)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={formMontoEjecutado}
+                      onChange={(e) => setFormMontoEjecutado(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white text-xs font-bold text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setFormMontoEjecutado(String(formExpectedTotal))}
+                      className="px-2.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                    >
+                      100%
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-emerald-900 mb-1">
+                    N° Orden de Compra / Contrato (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={formOrdenCompra}
+                    onChange={(e) => setFormOrdenCompra(e.target.value)}
+                    placeholder="Ej. OC-OP-029/2027"
+                    className="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white text-xs font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-emerald-900 mb-1">
+                    % Avance de Ejecución
+                  </label>
+                  <div className="px-3 py-2 rounded-xl bg-white border border-emerald-200 text-xs font-bold text-emerald-900">
+                    {formExpectedTotal > 0
+                      ? `${round2(((Number(formMontoEjecutado) || 0) / formExpectedTotal) * 100)}% ejecutado`
+                      : '0% ejecutado'}
+                  </div>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">

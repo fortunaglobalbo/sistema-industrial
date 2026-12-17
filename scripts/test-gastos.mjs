@@ -84,9 +84,11 @@ const statsSrc = await readFile(
   new URL("../src/components/GastosEstadisticasView.tsx", import.meta.url),
   "utf8"
 );
-assert.ok(statsSrc.includes("Curva Mensual de Gastos"));
+assert.ok(statsSrc.includes("1. ¿Qué Área Compra Más?"));
+assert.ok(statsSrc.includes("2. ¿Sí Ejecuta su Presupuesto?"));
+assert.ok(statsSrc.includes("3. ¿En Qué Gasta Más?"));
 assert.ok(statsSrc.includes("downloadEstadisticasEjecutivasExcel"));
-assert.ok(statsSrc.includes("Top Partidas / Cuentas con Mayor Presupuesto"));
+assert.ok(typesSrc.includes("porcentajeEjecucion"));
 
 console.log("OK: gastos_ppto migration, ENDE DEORURO catalogs, 87%/100% formulas, Executive Statistics & PIN 2020 verified.");
 await db.close();
