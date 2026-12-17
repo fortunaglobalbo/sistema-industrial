@@ -40,6 +40,8 @@ import {
   saveSecretariaDocument,
   deleteSecretariaDocument,
   syncLocalSecretariaToSupabase,
+  getSecretariaWorkersDirectory,
+  type SecretariaWorkerSuggestion,
 } from '@/app/actions/secretaria';
 import {
   SecretariaAttachment,
@@ -58,13 +60,14 @@ import {
   SECRETARIA_STATUS_OPTIONS,
   TAHOMA_FONT_FAMILY,
   cleanAiSummaryText,
+  extractCiteFromText,
   formatFileSize,
   formatFriendlyLabel,
   getAreaColorTheme,
   getFileKind,
   splitAiSummaryBullets,
 } from '@/lib/secretariaTypes';
-import { downloadSecretariaExcel } from '@/lib/secretariaExcel';
+import { downloadHojaDeRutaGafExcel, downloadSecretariaExcel } from '@/lib/secretariaExcel';
 
 const LOCAL_STORAGE_KEY = 'ende_secretaria_docs_v1';
 const MAX_FILE_SIZE_BYTES = 25 * 1024 * 1024;
@@ -82,7 +85,7 @@ const ALLOWED_EXTENSIONS = new Set([
 ]);
 
 type ViewMode = 'register' | 'files' | 'print';
-type QuickPill = 'TODOS' | 'URGENTES' | 'NOTA' | 'CARTA' | 'INFORME' | 'SIN_ARCHIVO';
+type QuickPill = 'TODOS' | 'URGENTES' | 'NOTA' | 'CARTA' | 'INFORME' | 'SOLICITUD' | 'SIN_ARCHIVO';
 
 interface ModuloSecretariaProps {
   currentUserName?: string;
@@ -176,9 +179,24 @@ function getDocTypeBadge(docType: string): string {
   if (upper.includes('NOTA')) return 'bg-slate-100 text-[#002f6c] border-slate-300';
   if (upper.includes('CARTA')) return 'bg-indigo-50 text-indigo-900 border-indigo-200';
   if (upper.includes('INFORME')) return 'bg-sky-50 text-sky-900 border-sky-200';
+  if (upper.includes('SOLICITUD')) return 'bg-teal-50 text-teal-900 border-teal-300';
   if (upper.includes('MEMOR')) return 'bg-amber-50 text-amber-900 border-amber-200';
-  if (upper.includes('CIRCULAR')) return 'bg-teal-50 text-teal-900 border-teal-200';
+  if (upper.includes('CIRCULAR')) return 'bg-cyan-50 text-cyan-900 border-cyan-200';
   return 'bg-slate-100 text-slate-800 border-slate-200';
+}
+
+function normalizeForSearch(str: string): string {
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function formatIsoToDdMmYyyy(iso: string): string {
+  const parts = (iso || '').split('-');
+  if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  return iso || '';
 }
 
 function getStatusBadge(status: string): string {
@@ -258,11 +276,25 @@ export default function ModuloSecretaria({
   const [summarizingIds, setSummarizingIds] = useState<Record<string, boolean>>({});
   const [expandedSummaries, setExpandedSummaries] = useState<Record<string, boolean>>({});
   const [aiFormErrors, setAiFormErrors] = useState<Record<string, string>>({});
+  const [citeAutoDetected, setCiteAutoDetected] = useState(false);
 
-  // Impresión (Hoja de Ruta Oficial o Libro General)
+  // Directorio de trabajadores para autocompletado instantáneo (ej. T -> Tatiana Torres Andrade)
+  const [workersDirectory, setWorkersDirectory] = useState<SecretariaWorkerSuggestion[]>([
+    {
+      name: 'Tatiana Torres Andrade',
+      position: 'Supervisor de Seguridad Industrial',
+      department: 'Seguridad Industrial',
+    },
+  ]);
+  const [showSenderSuggestions, setShowSenderSuggestions] = useState(false);
+  const [activeSenderIdx, setActiveSenderIdx] = useState(0);
+
+  // Impresión (Hoja de Ruta Oficial GAF-05-01 o Libro General)
   const [printMode, setPrintMode] = useState<'slip' | 'book'>('slip');
   const [printSlipDoc, setPrintSlipDoc] = useState<SecretariaDocument | null>(null);
   const [prefillFirstPass, setPrefillFirstPass] = useState(true);
+  const [gafResponsible, setGafResponsible] = useState('Secretaría');
+  const [gafBlockCount, setGafBlockCount] = useState<5 | 10 | 16>(5);
   const [showPrintSettings, setShowPrintSettings] = useState(false);
   const [printTitle, setPrintTitle] = useState('ENDE DEORURO S.A. · SECRETARÍA GENERAL');
   const [printSubtitle, setPrintSubtitle] = useState(
@@ -277,6 +309,11 @@ export default function ModuloSecretaria({
 
   useEffect(() => {
     void loadDocuments(true);
+    void getSecretariaWorkersDirectory().then((list) => {
+      if (Array.isArray(list) && list.length > 0) {
+        setWorkersDirectory(list);
+      }
+    });
   }, []);
 
   // Botón "Menú Principal" del encabezado: regresa siempre a la vista principal de Secretaría (Mis Archivos)
@@ -443,6 +480,7 @@ export default function ModuloSecretaria({
     setDocType('NOTA');
     setCustomDocType('');
     setCiteNumber('');
+    setCiteAutoDetected(false);
     setReceivedDate(now.toISOString().split('T')[0]);
     setReceivedTime(
       `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
@@ -487,6 +525,7 @@ export default function ModuloSecretaria({
     }
 
     setCiteNumber(doc.cite_number === 'S/N' ? '' : doc.cite_number);
+    setCiteAutoDetected(false);
     setReceivedDate(doc.received_date);
     setReceivedTime(doc.received_time || '08:30');
 
@@ -515,12 +554,7 @@ export default function ModuloSecretaria({
     setObservations(doc.observations || '');
     setAttachments(doc.attachments || []);
     setShowOptionalDetails(
-      Boolean(
-        (doc.cite_number && doc.cite_number !== 'S/N') ||
-          doc.sender_name ||
-          doc.target_person ||
-          doc.observations
-      )
+      Boolean(doc.target_person || doc.observations || (doc.folios && doc.folios !== '1'))
     );
     setViewMode('register');
   };
@@ -565,7 +599,8 @@ export default function ModuloSecretaria({
 
   const summarizeFormAttachment = async (
     att: SecretariaAttachment,
-    autoFilenameSubject?: string
+    autoFilenameSubject?: string,
+    autoFilenameCite?: string
   ) => {
     setSummarizingIds((prev) => ({ ...prev, [att.id]: true }));
     setAiFormErrors((prev) => {
@@ -583,6 +618,40 @@ export default function ModuloSecretaria({
     });
 
     setSummarizingIds((prev) => ({ ...prev, [att.id]: false }));
+
+    // Capturar CITE detectado dentro del documento incluso si el resumen IA no estuvo disponible
+    if (res.suggestedCite) {
+      const cleanCite = res.suggestedCite.trim().toUpperCase();
+      if (cleanCite) {
+        setCiteNumber((prev) => {
+          const cur = prev.trim();
+          if (!cur || cur === 'S/N' || (autoFilenameCite && cur === autoFilenameCite)) {
+            setCiteAutoDetected(true);
+            return cleanCite;
+          }
+          return prev;
+        });
+      }
+    }
+
+    if (!editingId && res.suggestedDocType) {
+      const upperType = res.suggestedDocType.trim().toUpperCase();
+      if ((SECRETARIA_PRIMARY_DOC_TYPES as readonly string[]).includes(upperType)) {
+        setDocType(upperType);
+        setShowOtherTypePicker(false);
+      }
+    }
+
+    if (res.suggestedSubject) {
+      const cleanSuggested = res.suggestedSubject.trim();
+      setSubject((prev) => {
+        const cur = prev.trim();
+        if (!cur || (autoFilenameSubject && cur === autoFilenameSubject)) {
+          return cleanSuggested;
+        }
+        return prev;
+      });
+    }
 
     if (res.error || !res.summary) {
       setAiFormErrors((prev) => ({
@@ -606,30 +675,6 @@ export default function ModuloSecretaria({
           : item
       )
     );
-
-    if (res.suggestedSubject) {
-      const cleanSuggested = res.suggestedSubject.trim();
-      setSubject((prev) => {
-        const cur = prev.trim();
-        if (!cur || (autoFilenameSubject && cur === autoFilenameSubject)) {
-          return cleanSuggested;
-        }
-        return prev;
-      });
-    }
-
-    if (res.suggestedCite) {
-      const cleanCite = res.suggestedCite.trim();
-      setCiteNumber((prev) => (!prev.trim() ? cleanCite : prev));
-    }
-
-    if (!editingId && res.suggestedDocType) {
-      const upperType = res.suggestedDocType.trim().toUpperCase();
-      if ((SECRETARIA_PRIMARY_DOC_TYPES as readonly string[]).includes(upperType)) {
-        setDocType(upperType);
-        setShowOtherTypePicker(false);
-      }
-    }
   };
 
   const handleFormFiles = async (fileList: FileList | File[]) => {
@@ -638,6 +683,7 @@ export default function ModuloSecretaria({
     setUploadingFiles(false);
     if (uploaded.length > 0) {
       setAttachments((prev) => [...prev, ...uploaded]);
+
       let autoSuggested = '';
       if (!subject.trim()) {
         autoSuggested = uploaded[0].name
@@ -646,9 +692,20 @@ export default function ModuloSecretaria({
           .trim();
         if (autoSuggested) setSubject(autoSuggested);
       }
-      // Analizar automáticamente con IA al momento de subir cada archivo
+
+      // Detectar CITE inmediato desde el nombre del archivo si existe, antes de que termine la lectura interna
+      let autoFileCite = '';
+      if (!citeNumber.trim()) {
+        autoFileCite = extractCiteFromText(uploaded[0].name);
+        if (autoFileCite) {
+          setCiteNumber(autoFileCite);
+          setCiteAutoDetected(true);
+        }
+      }
+
+      // Analizar contenido interno del archivo (CITE + Asunto + Resumen IA)
       for (const att of uploaded) {
-        void summarizeFormAttachment(att, autoSuggested);
+        void summarizeFormAttachment(att, autoSuggested, autoFileCite);
       }
     }
   };
@@ -910,12 +967,16 @@ export default function ModuloSecretaria({
     const newAttachments = targetDoc.attachments.map((a) =>
       a.id === att.id ? enrichedAtt : a
     );
+    const updatedCite =
+      (!targetDoc.cite_number || targetDoc.cite_number === 'S/N') && res.suggestedCite?.trim()
+        ? res.suggestedCite.trim().toUpperCase()
+        : targetDoc.cite_number;
 
     const payload: SecretariaDocumentInput = {
       correlativeNumber: targetDoc.correlative_number,
       flowDirection: targetDoc.flow_direction,
       docType: targetDoc.doc_type,
-      citeNumber: targetDoc.cite_number,
+      citeNumber: updatedCite,
       receivedDate: targetDoc.received_date,
       receivedTime: targetDoc.received_time,
       senderUnit: targetDoc.sender_unit,
@@ -1142,9 +1203,52 @@ export default function ModuloSecretaria({
       nota: documents.filter((d) => d.doc_type === 'NOTA').length,
       carta: documents.filter((d) => d.doc_type === 'CARTA').length,
       informe: documents.filter((d) => d.doc_type === 'INFORME').length,
+      solicitud: documents.filter((d) => d.doc_type === 'SOLICITUD').length,
       noFile: documents.filter((d) => d.attachments.length === 0).length,
     };
   }, [documents]);
+
+  // Sugerencias instantáneas al escribir el nombre de quien remite (ej. "T" -> "Tatiana Torres Andrade")
+  const senderSuggestions = useMemo(() => {
+    const q = normalizeForSearch(senderName);
+    if (!q) return [];
+
+    const combined = new Map<string, SecretariaWorkerSuggestion>();
+    for (const w of workersDirectory) {
+      combined.set(w.name.toUpperCase(), w);
+    }
+    for (const d of documents) {
+      const prevSender = (d.sender_name || '').trim();
+      if (prevSender && !combined.has(prevSender.toUpperCase())) {
+        combined.set(prevSender.toUpperCase(), {
+          name: formatFriendlyLabel(prevSender),
+          position: '',
+          department: formatFriendlyLabel(d.sender_unit),
+        });
+      }
+    }
+
+    const matches: { item: SecretariaWorkerSuggestion; score: number }[] = [];
+    for (const item of combined.values()) {
+      const normName = normalizeForSearch(item.name);
+      if (normName === q) continue; // Ya está escrito exacto
+
+      if (normName.startsWith(q)) {
+        // Prioridad máxima a coincidencias desde el inicio (con impulso a Tatiana Torres Andrade al escribir T)
+        const boost = normName.startsWith('tatiana torres') ? -1 : 0;
+        matches.push({ item, score: boost });
+      } else if (normName.split(/\s+/).some((word) => word.startsWith(q))) {
+        matches.push({ item, score: 1 });
+      } else if (normName.includes(q)) {
+        matches.push({ item, score: 2 });
+      }
+    }
+
+    return matches
+      .sort((a, b) => a.score - b.score || a.item.name.localeCompare(b.item.name, 'es'))
+      .slice(0, 7)
+      .map((m) => m.item);
+  }, [senderName, workersDirectory, documents]);
 
   const filteredDocuments = useMemo(() => {
     const term = searchTerm.trim().toLowerCase();
@@ -1159,6 +1263,7 @@ export default function ModuloSecretaria({
       if (quickPill === 'NOTA' && doc.doc_type !== 'NOTA') return false;
       if (quickPill === 'CARTA' && doc.doc_type !== 'CARTA') return false;
       if (quickPill === 'INFORME' && doc.doc_type !== 'INFORME') return false;
+      if (quickPill === 'SOLICITUD' && doc.doc_type !== 'SOLICITUD') return false;
       if (quickPill === 'SIN_ARCHIVO' && doc.attachments.length > 0) return false;
       if (filterArea !== 'TODOS' && doc.target_area !== filterArea) return false;
 
@@ -1539,7 +1644,7 @@ export default function ModuloSecretaria({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1">
                 {SECRETARIA_PRIMARY_DOC_TYPES.map((type) => (
                   <button
                     key={type}
@@ -1606,6 +1711,41 @@ export default function ModuloSecretaria({
                   )}
                 </div>
               )}
+
+              {/* CITE visible y autodetectado al subir el archivo */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+                <div className="flex items-center gap-2 shrink-0">
+                  <label className="text-xs font-bold text-slate-700">N° CITE / Código:</label>
+                  {citeAutoDetected && citeNumber && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-300 text-[10px] font-bold">
+                      <Sparkles className="w-2.5 h-2.5 text-emerald-700" />
+                      Capturado del archivo
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 flex-1">
+                  <input
+                    type="text"
+                    value={citeNumber}
+                    onChange={(e) => {
+                      setCiteNumber(e.target.value);
+                      setCiteAutoDetected(false);
+                    }}
+                    placeholder="Se detecta al subir el archivo o escríbelo (Ej. GG-045/2026)"
+                    className="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#002f6c]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCiteNumber('S/N');
+                      setCiteAutoDetected(false);
+                    }}
+                    className="px-2.5 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-[11px] font-bold text-[#002f6c] shrink-0 cursor-pointer"
+                  >
+                    S/N
+                  </button>
+                </div>
+              </div>
             </section>
 
             {/* PASO 2: DE QUIÉN VIENE -> A QUÉ ÁREA VA (CON COLORES POR BLOQUE) */}
@@ -1680,6 +1820,79 @@ export default function ModuloSecretaria({
                       className="w-full px-3 py-2 rounded-xl border border-amber-400 text-xs font-semibold"
                     />
                   )}
+
+                  {/* Autocompletado instantáneo del nombre de quien remite (ej. T -> Tatiana Torres Andrade) */}
+                  <div className="relative pt-1">
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">
+                      Nombre de quien remite (opcional):
+                    </label>
+                    <input
+                      type="text"
+                      value={senderName}
+                      onFocus={() => setShowSenderSuggestions(true)}
+                      onBlur={() => setTimeout(() => setShowSenderSuggestions(false), 160)}
+                      onChange={(e) => {
+                        setSenderName(e.target.value);
+                        setShowSenderSuggestions(true);
+                        setActiveSenderIdx(0);
+                      }}
+                      onKeyDown={(e) => {
+                        if (!showSenderSuggestions || senderSuggestions.length === 0) return;
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setActiveSenderIdx((prev) =>
+                            prev + 1 < senderSuggestions.length ? prev + 1 : 0
+                          );
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setActiveSenderIdx((prev) =>
+                            prev - 1 >= 0 ? prev - 1 : senderSuggestions.length - 1
+                          );
+                        } else if (e.key === 'Enter' && senderSuggestions[activeSenderIdx]) {
+                          e.preventDefault();
+                          setSenderName(senderSuggestions[activeSenderIdx].name);
+                          setShowSenderSuggestions(false);
+                        } else if (e.key === 'Escape') {
+                          setShowSenderSuggestions(false);
+                        }
+                      }}
+                      placeholder="Escribe una letra para sugerir (Ej. T → Tatiana Torres Andrade)"
+                      autoComplete="off"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-[#002f6c]"
+                    />
+
+                    {showSenderSuggestions && senderSuggestions.length > 0 && (
+                      <div className="absolute z-30 left-0 right-0 mt-1 bg-white border border-blue-200 rounded-xl shadow-xl overflow-hidden max-h-52 overflow-y-auto">
+                        {senderSuggestions.map((sug, idx) => (
+                          <button
+                            key={sug.name}
+                            type="button"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              setSenderName(sug.name);
+                              setShowSenderSuggestions(false);
+                            }}
+                            className={`w-full text-left px-3 py-2 text-xs flex flex-col transition cursor-pointer ${
+                              idx === activeSenderIdx
+                                ? 'bg-[#002f6c] text-white'
+                                : 'hover:bg-blue-50 text-slate-800'
+                            }`}
+                          >
+                            <span className="font-bold">{sug.name}</span>
+                            {(sug.position || sug.department) && (
+                              <span
+                                className={`text-[10px] ${
+                                  idx === activeSenderIdx ? 'text-blue-200' : 'text-slate-500'
+                                }`}
+                              >
+                                {[sug.position, sug.department].filter(Boolean).join(' · ')}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 <div className="hidden sm:flex items-center justify-center pt-8 text-amber-500">
@@ -1793,81 +2006,60 @@ export default function ModuloSecretaria({
                   <span>
                     {showOptionalDetails
                       ? 'Ocultar datos opcionales'
-                      : '+ Agregar N° CITE, remitente, fojas u observación (opcional)'}
+                      : '+ Agregar fojas, destinatario específico u observación (opcional)'}
                   </span>
                 </button>
 
                 {showOptionalDetails && (
-                  <div className="mt-3 bg-slate-50 border border-slate-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="mt-3 bg-slate-50 border border-slate-200 rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                     <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="font-bold text-slate-700">N° CITE / Código</label>
-                        <button
-                          type="button"
-                          onClick={() => setCiteNumber('S/N')}
-                          className="text-[10px] font-bold text-[#002f6c] hover:underline cursor-pointer"
-                        >
-                          Poner S/N
-                        </button>
-                      </div>
+                      <label className="font-bold text-slate-700 block mb-1">Fojas / Adjuntos</label>
                       <input
                         type="text"
-                        value={citeNumber}
-                        onChange={(e) => setCiteNumber(e.target.value)}
-                        placeholder="Ej. GG-045/2026"
+                        value={folios}
+                        onChange={(e) => setFolios(e.target.value)}
+                        placeholder="Ej. 3 fojas"
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
                       />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="font-bold text-slate-700 block mb-1">Fojas / Anexos</label>
-                        <input
-                          type="text"
-                          value={folios}
-                          onChange={(e) => setFolios(e.target.value)}
-                          placeholder="1"
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
-                        />
-                      </div>
-                      <div>
-                        <label className="font-bold text-slate-700 block mb-1">Estado inicial</label>
-                        <select
-                          value={status}
-                          onChange={(e) => setStatus(e.target.value)}
-                          className="w-full px-2.5 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
-                        >
-                          {SECRETARIA_STATUS_OPTIONS.map((st) => (
-                            <option key={st} value={st}>
-                              {st}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                    <div>
+                      <label className="font-bold text-slate-700 block mb-1">Estado inicial</label>
+                      <select
+                        value={status}
+                        onChange={(e) => setStatus(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-semibold"
+                      >
+                        {SECRETARIA_STATUS_OPTIONS.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
                     </div>
 
                     <div>
                       <label className="font-bold text-slate-700 block mb-1">
-                        Nombre de quien remite
+                        Dirigido a (persona)
                       </label>
                       <input
                         type="text"
-                        value={senderName}
-                        onChange={(e) => setSenderName(e.target.value)}
-                        placeholder="Ej. Ing. Alex Coa"
+                        value={targetPerson}
+                        onChange={(e) => setTargetPerson(e.target.value)}
+                        placeholder="Opcional"
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                       />
                     </div>
 
-                    <div>
+                    <div className="sm:col-span-3">
                       <label className="font-bold text-slate-700 block mb-1">
-                        Observación / Proveído
+                        Acción / Comentarios / Proveído
                       </label>
                       <input
                         type="text"
                         value={observations}
                         onChange={(e) => setObservations(e.target.value)}
-                        placeholder="Nota breve o instrucción..."
+                        placeholder="Nota breve o instrucción para la Hoja de Ruta..."
                         className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                       />
                     </div>
@@ -1956,6 +2148,7 @@ export default function ModuloSecretaria({
                     { id: 'NOTA', label: `Notas (${counts.nota})` },
                     { id: 'CARTA', label: `Cartas (${counts.carta})` },
                     { id: 'INFORME', label: `Informes (${counts.informe})` },
+                    { id: 'SOLICITUD', label: `Solicitudes (${counts.solicitud})` },
                     { id: 'SIN_ARCHIVO', label: `Sin archivo (${counts.noFile})` },
                   ] as { id: QuickPill; label: string }[]
                 ).map((pill) => {
@@ -2417,11 +2610,31 @@ export default function ModuloSecretaria({
                       {documents.map((d) => (
                         <option key={d.id} value={d.id}>
                           #{d.correlative_number} · {formatFriendlyLabel(d.doc_type)} ·{' '}
-                          {d.subject.slice(0, 35)}
+                          {d.subject.slice(0, 32)}
                         </option>
                       ))}
                     </select>
                   )}
+
+                  <select
+                    value={gafBlockCount}
+                    onChange={(e) => setGafBlockCount(Number(e.target.value) as 5 | 10 | 16)}
+                    className="px-2.5 py-2 rounded-xl border border-blue-200 bg-white text-xs font-bold text-slate-700"
+                    title="Cantidad de casillas de derivación a imprimir"
+                  >
+                    <option value={5}>5 casillas (1 pág.)</option>
+                    <option value={10}>10 casillas (2 págs.)</option>
+                    <option value={16}>16 casillas (GAF-05-01 completo)</option>
+                  </select>
+
+                  <input
+                    type="text"
+                    value={gafResponsible}
+                    onChange={(e) => setGafResponsible(e.target.value)}
+                    placeholder="Responsable recepción"
+                    className="px-2.5 py-2 rounded-xl border border-blue-200 bg-white text-xs font-semibold text-slate-800 w-36"
+                    title="Responsable de Recepción en celda H5"
+                  />
 
                   <label className="inline-flex items-center gap-1.5 bg-white border border-blue-200 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 cursor-pointer">
                     <input
@@ -2430,7 +2643,7 @@ export default function ModuloSecretaria({
                       onChange={(e) => setPrefillFirstPass(e.target.checked)}
                       className="rounded border-slate-300"
                     />
-                    <span>Prellenar Pase 1</span>
+                    <span>Prellenar No. 1</span>
                   </label>
                 </>
               ) : (
@@ -2445,14 +2658,33 @@ export default function ModuloSecretaria({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="flex items-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white px-5 py-2.5 rounded-xl text-xs font-bold shadow-lg border border-amber-400/60 cursor-pointer"
-            >
-              <Printer className="w-4 h-4 text-amber-300" />
-              <span>Imprimir Ahora</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {printMode === 'slip' && printSlipDoc && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void downloadHojaDeRutaGafExcel(printSlipDoc, {
+                      responsibleName: gafResponsible,
+                      prefillPass1: prefillFirstPass,
+                    })
+                  }
+                  className="flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-sm cursor-pointer"
+                  title="Descargar en la plantilla Excel oficial GAF-05-01"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-200" />
+                  <span>Descargar Excel GAF-05-01</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="flex items-center gap-2 bg-[#002f6c] hover:bg-[#003876] text-white px-5 py-2.5 rounded-xl text-xs font-bold shadow-lg border border-amber-400/60 cursor-pointer"
+              >
+                <Printer className="w-4 h-4 text-amber-300" />
+                <span>Imprimir Ahora</span>
+              </button>
+            </div>
           </div>
 
           {showPrintSettings && printMode === 'book' && (
@@ -2509,315 +2741,230 @@ export default function ModuloSecretaria({
           >
             {printMode === 'slip' && printSlipDoc ? (
               /* ============================================================== */
-              /* PLANTILLA OFICIAL: HOJA DE RUTA DOCUMENTAL — ENDE DEORURO      */
-              /* Calibrada exactamente para 1 hoja tamaño Carta (Letter)        */
+              /* FORMULARIO OFICIAL APROBADO: GAF-05-01 (Versión 02 · 05/02/25) */
+              /* HOJA DE RUTA · CORRESPONDENCIA RECIBIDA - INTERNA              */
               /* ============================================================== */
               (() => {
-                const docYear = (printSlipDoc.received_date || '').slice(0, 4) || '2026';
-                const routeCode = `ENDEOR-${docYear}-${String(
-                  printSlipDoc.correlative_number
-                ).padStart(4, '0')}`;
+                const dateFormatted = formatIsoToDdMmYyyy(printSlipDoc.received_date);
+                const dateTimeReception = printSlipDoc.received_time
+                  ? `${dateFormatted} ${printSlipDoc.received_time}`
+                  : dateFormatted;
+                const regCode = String(printSlipDoc.correlative_number).padStart(4, '0');
                 const senderLabel = formatFriendlyLabel(printSlipDoc.sender_unit);
+                const senderFull = printSlipDoc.sender_name
+                  ? `${printSlipDoc.sender_name} (${senderLabel})`
+                  : senderLabel;
                 const targetLabel = formatFriendlyLabel(printSlipDoc.target_area);
-                const citePart =
+                const targetFull = printSlipDoc.target_person
+                  ? `${targetLabel} - ${printSlipDoc.target_person}`
+                  : targetLabel;
+                const citeDisplay =
                   printSlipDoc.cite_number && printSlipDoc.cite_number !== 'S/N'
-                    ? ` (${printSlipDoc.cite_number})`
+                    ? printSlipDoc.cite_number
+                    : 'S/N';
+                const urgentPrefix =
+                  printSlipDoc.priority === 'Muy Urgente'
+                    ? '[MUY URGENTE] '
+                    : printSlipDoc.priority === 'Urgente'
+                    ? '[URGENTE] '
                     : '';
+                const blocks = Array.from({ length: gafBlockCount }, (_, i) => i + 1);
 
                 return (
-                  <div className="space-y-2.5 text-slate-900">
-                    {/* ENCABEZADO SUPERIOR */}
-                    <div className="flex items-center justify-between gap-4 border-b-2 border-[#1d4e89] pb-2.5">
-                      <div className="flex items-center gap-3.5">
-                        <img
-                          src="/logo_ende_deoruro.png"
-                          alt="ENDE DEORURO"
-                          className="h-11 w-auto object-contain"
-                        />
-                        <div>
-                          <h1 className="text-lg sm:text-xl font-bold text-[#1d4e89] tracking-wide uppercase leading-tight">
-                            HOJA DE RUTA DOCUMENTAL
-                          </h1>
-                          <p className="text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
-                            CONTROL, UBICACIÓN Y SEGUIMIENTO DE TRÁMITES
-                          </p>
-                        </div>
-                      </div>
+                  <div className="text-black space-y-2" style={{ fontFamily: TAHOMA_FONT_FAMILY }}>
+                    {/* 1. CABECERA OFICIAL GAF-05-01 (Filas 1 a 3) */}
+                    <table className="w-full border-collapse border border-black text-[11px]">
+                      <tbody>
+                        <tr>
+                          <td
+                            rowSpan={3}
+                            className="border border-black w-[22%] p-2 text-center align-middle"
+                          >
+                            <img
+                              src="/logo_ende_deoruro.png"
+                              alt="ENDE DEORURO"
+                              className="h-12 w-auto mx-auto object-contain"
+                            />
+                          </td>
+                          <td className="border border-black w-[52%] py-1 px-2 text-center font-bold text-[11px]">
+                            FORMULARIO
+                          </td>
+                          <td className="border border-black w-[11%] py-1 px-2 font-bold text-[10px]">
+                            Código:
+                          </td>
+                          <td className="border border-black w-[15%] py-1 px-2 text-[10px]">
+                            GAF-05-01
+                          </td>
+                        </tr>
+                        <tr>
+                          <td
+                            rowSpan={2}
+                            className="border border-black py-1.5 px-3 text-center align-middle"
+                          >
+                            <div className="font-bold text-[16px] leading-tight tracking-wide">
+                              HOJA DE RUTA
+                            </div>
+                            <div className="font-bold text-[11px] leading-tight mt-0.5">
+                              CORRESPONDENCIA RECIBIDA - INTERNA
+                            </div>
+                          </td>
+                          <td className="border border-black py-1 px-2 font-bold text-[10px]">
+                            Versión:
+                          </td>
+                          <td className="border border-black py-1 px-2 text-[10px]">02</td>
+                        </tr>
+                        <tr>
+                          <td className="border border-black py-1 px-2 font-bold text-[10px]">
+                            F. Aprob.:
+                          </td>
+                          <td className="border border-black py-1 px-2 text-[10px]">05/02/2025</td>
+                        </tr>
+                      </tbody>
+                    </table>
 
-                      <div className="border-2 border-[#1d4e89] rounded-lg px-3.5 py-1.5 min-w-[205px] text-center bg-slate-50/60">
-                        <span className="block text-[9px] font-bold uppercase text-slate-500 tracking-wider">
-                          N° DE RUTA / REGISTRO
-                        </span>
-                        <span className="block text-sm font-bold text-[#1d4e89] border-b border-slate-400 pb-0.5 mt-0.5">
-                          {routeCode}
-                        </span>
-                      </div>
-                    </div>
+                    {/* 2. DATOS DE RECEPCIÓN (Filas 5 a 8 del formulario oficial) */}
+                    <table className="w-full border-collapse border border-black text-[11px]">
+                      <tbody>
+                        <tr className="h-[34px]">
+                          <td className="border border-black bg-[#eeece1] w-[16%] px-2 py-1 text-right font-bold">
+                            Fecha de Recepción:
+                          </td>
+                          <td className="border border-black w-[18%] px-2 py-1 text-center font-semibold">
+                            {dateTimeReception}
+                          </td>
+                          <td className="border border-black bg-[#eeece1] w-[16%] px-2 py-1 text-right font-bold">
+                            Código de registro:
+                          </td>
+                          <td className="border border-black w-[13%] px-2 py-1 text-center font-bold">
+                            {regCode}
+                          </td>
+                          <td className="border border-black bg-[#eeece1] w-[17%] px-2 py-1 text-right font-bold leading-tight">
+                            Responsable de Recepción:
+                          </td>
+                          <td className="border border-black w-[20%] px-2 py-1 text-center">
+                            {gafResponsible || printSlipDoc.created_by || 'Secretaría'}
+                          </td>
+                        </tr>
 
-                    {/* 1. IDENTIFICACIÓN DEL PROCESO O SOLICITUD */}
-                    <div>
-                      <h2 className="text-[11px] font-bold text-[#1d4e89] uppercase tracking-wide mb-1">
-                        1. IDENTIFICACIÓN DEL PROCESO O SOLICITUD
-                      </h2>
-                      <div className="border border-slate-300 rounded-md px-3 py-2 bg-slate-50/40 space-y-1.5 text-[11px]">
-                        <div className="grid grid-cols-12 gap-3 items-center">
-                          <div className="col-span-6 flex items-baseline gap-1.5">
-                            <span className="font-bold text-slate-700 shrink-0">
-                              Fecha Ingreso:
-                            </span>
-                            <span className="flex-1 border-b border-slate-300 px-1 font-semibold text-slate-900">
-                              {printSlipDoc.received_date} &nbsp;·&nbsp;{' '}
-                              {printSlipDoc.received_time || '08:30'}
-                            </span>
-                          </div>
+                        <tr className="h-[34px]">
+                          <td className="border border-black bg-[#eeece1] px-2 py-1 text-right font-bold leading-tight">
+                            Institución o Persona:
+                          </td>
+                          <td
+                            colSpan={3}
+                            className="border border-black px-2.5 py-1 font-bold text-[10.5px]"
+                          >
+                            {senderFull}
+                          </td>
+                          <td className="border border-black bg-[#eeece1] px-2 py-1 text-right font-bold">
+                            Cite:
+                          </td>
+                          <td className="border border-black px-2 py-1 text-center font-semibold">
+                            {citeDisplay}
+                          </td>
+                        </tr>
 
-                          <div className="col-span-6 flex flex-wrap items-center justify-end gap-2.5">
-                            <span className="font-bold text-slate-700">Prioridad:</span>
-                            {(['Normal', 'Urgente', 'Muy Urgente'] as SecretariaPriority[]).map(
-                              (p) => {
-                                const checked = printSlipDoc.priority === p;
-                                const isRed = checked && (p === 'Urgente' || p === 'Muy Urgente');
-                                return (
-                                  <span
-                                    key={p}
-                                    className={`inline-flex items-center gap-1 font-semibold ${
-                                      isRed ? 'text-red-700 font-bold' : 'text-slate-800'
-                                    }`}
-                                  >
-                                    <span
-                                      className={`w-3.5 h-3.5 border inline-flex items-center justify-center text-[10px] leading-none ${
-                                        isRed
-                                          ? 'border-red-700 bg-red-100 text-red-800'
-                                          : checked
-                                          ? 'border-slate-800 bg-slate-200 text-slate-900'
-                                          : 'border-slate-500 bg-white'
-                                      }`}
-                                    >
-                                      {checked ? '✓' : ''}
-                                    </span>
-                                    <span>{p}</span>
-                                  </span>
-                                );
-                              }
+                        <tr className="h-[34px]">
+                          <td className="border border-black bg-[#eeece1] px-2 py-1 text-right font-bold">
+                            Referencia:
+                          </td>
+                          <td colSpan={5} className="border border-black px-2.5 py-1">
+                            {urgentPrefix && (
+                              <span className="font-bold text-red-700 mr-1">{urgentPrefix}</span>
                             )}
-                          </div>
-                        </div>
+                            <span className="font-bold">
+                              {formatFriendlyLabel(printSlipDoc.doc_type).toUpperCase()}:
+                            </span>{' '}
+                            <span>{printSlipDoc.subject}</span>
+                          </td>
+                        </tr>
 
-                        <div className="grid grid-cols-12 gap-3 items-baseline">
-                          <div className="col-span-12 flex items-baseline gap-1.5">
-                            <span className="font-bold text-slate-700 shrink-0">
-                              Remitente / Solicitante:
-                            </span>
-                            <span className="flex-1 border-b border-slate-300 px-1 font-semibold text-slate-900">
-                              {printSlipDoc.sender_name
-                                ? `${printSlipDoc.sender_name} (${senderLabel})`
-                                : senderLabel}
-                            </span>
-                          </div>
-                        </div>
+                        <tr className="h-[34px]">
+                          <td className="border border-black bg-[#eeece1] px-2 py-1 text-right font-bold leading-tight">
+                            Fecha del documento:
+                          </td>
+                          <td className="border border-black px-2 py-1 text-center">
+                            {dateFormatted}
+                          </td>
+                          <td className="border border-black bg-[#eeece1] px-2 py-1 text-right font-bold">
+                            Adjuntos:
+                          </td>
+                          <td colSpan={3} className="border border-black px-2.5 py-1 font-bold">
+                            {printSlipDoc.folios || '1'}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
 
-                        <div className="grid grid-cols-12 gap-3 items-baseline">
-                          <div className="col-span-8 flex items-baseline gap-1.5">
-                            <span className="font-bold text-slate-700 shrink-0">Área / Cargo:</span>
-                            <span className="flex-1 border-b border-slate-300 px-1 font-semibold text-slate-900">
-                              {senderLabel}
-                            </span>
-                          </div>
-                          <div className="col-span-4 flex items-baseline gap-1.5">
-                            <span className="font-bold text-slate-700 shrink-0">
-                              Fojas / Anexos:
-                            </span>
-                            <span className="flex-1 border-b border-slate-300 px-1 font-semibold text-slate-900">
-                              {printSlipDoc.folios || '1'}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="font-bold text-slate-700 shrink-0">
-                            Asunto / Proceso:
-                          </span>
-                          <span className="flex-1 border-b border-slate-300 px-1 font-bold text-slate-900">
-                            {formatFriendlyLabel(printSlipDoc.doc_type).toUpperCase()}
-                            {citePart} — {printSlipDoc.subject}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* 2. HISTORIAL DE UBICACIÓN Y PASES (TRAZABILIDAD) */}
-                    <div>
-                      <h2 className="text-[11px] font-bold text-[#1d4e89] uppercase tracking-wide mb-1">
-                        2. HISTORIAL DE UBICACIÓN Y PASES (TRAZABILIDAD)
-                      </h2>
-                      <table className="w-full border-collapse border border-slate-400 text-[10px]">
-                        <thead>
-                          <tr className="bg-[#2563a8] text-white font-bold uppercase text-[10px]">
-                            <th className="py-1.5 px-1 text-center w-[5%] border border-[#1d4e89]">
-                              N°
-                            </th>
-                            <th className="py-1.5 px-2 text-center w-[30%] border border-[#1d4e89]">
-                              ORIGEN → DESTINO
-                            </th>
-                            <th className="py-1.5 px-2 text-center w-[17%] border border-[#1d4e89]">
-                              FECHA / HORA
-                            </th>
-                            <th className="py-1.5 px-2 text-center w-[28%] border border-[#1d4e89]">
-                              ACCIÓN / INSTRUCCIÓN
-                            </th>
-                            <th className="py-1.5 px-2 text-center w-[20%] border border-[#1d4e89]">
-                              RECEPCIÓN
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {[1, 2, 3, 4, 5].map((stepNum) => {
-                            const isFirst = stepNum === 1 && prefillFirstPass;
-                            return (
-                              <tr key={stepNum} className="h-[112px] align-top">
-                                <td className="border border-slate-400 bg-slate-100/70 text-center align-middle font-bold text-xs text-slate-800">
-                                  {stepNum}
+                    {/* 3. TABLA DE DERIVACIONES (Fila 10 en adelante del formulario oficial) */}
+                    <table className="w-full border-collapse border border-black text-[10.5px]">
+                      <thead>
+                        <tr className="bg-[#d9d9d9] font-bold text-center h-[24px]">
+                          <th className="border border-black w-[5%] px-1">No.</th>
+                          <th colSpan={2} className="border border-black w-[45%] px-2">
+                            ACCIÓN/ COMENTARIOS/ DETALLE DE DOCUMENTOS
+                          </th>
+                          <th className="border border-black w-[25%] px-2">ENTREGADO POR:</th>
+                          <th className="border border-black w-[25%] px-2">RECIBIDO POR:</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {blocks.map((num) => {
+                          const isFirst = num === 1 && prefillFirstPass;
+                          return (
+                            <React.Fragment key={num}>
+                              <tr className="h-[26px]">
+                                <td
+                                  rowSpan={3}
+                                  className="border border-black text-center align-middle font-bold text-[11px]"
+                                >
+                                  {num}
                                 </td>
-
-                                {/* ORIGEN -> DESTINO */}
-                                <td className="border border-slate-400 p-1.5">
-                                  <div className="h-full flex flex-col justify-between">
-                                    <div className="min-h-[44px] border-b border-dotted border-slate-300 pb-1">
-                                      <span className="text-[9px] font-bold text-slate-500 block">
-                                        DE:
-                                      </span>
-                                      {isFirst && (
-                                        <span className="font-bold text-slate-900 text-[10px] leading-tight block mt-0.5">
-                                          {senderLabel}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="min-h-[44px] pt-1">
-                                      <span className="text-[9px] font-bold text-slate-500 block">
-                                        A:
-                                      </span>
-                                      {isFirst && (
-                                        <span className="font-bold text-[#002f6c] text-[10px] leading-tight block mt-0.5">
-                                          {targetLabel}
-                                          {printSlipDoc.target_person
-                                            ? ` (${printSlipDoc.target_person})`
-                                            : ''}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
+                                <td className="border border-black w-[13%] px-2 text-right font-normal">
+                                  Derivado a:
                                 </td>
-
-                                {/* FECHA / HORA */}
-                                <td className="border border-slate-400 p-1.5">
-                                  <div className="h-full flex flex-col justify-between">
-                                    <div className="min-h-[44px] border-b border-dotted border-slate-300 pb-1">
-                                      <span className="text-[9px] font-bold text-slate-500 block">
-                                        SALIDA:
-                                      </span>
-                                      {isFirst && (
-                                        <span className="font-semibold text-slate-900 text-[10px] block mt-0.5">
-                                          {printSlipDoc.received_date}{' '}
-                                          {printSlipDoc.received_time || ''}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="min-h-[44px] pt-1">
-                                      <span className="text-[9px] font-bold text-slate-500 block">
-                                        LLEGADA:
-                                      </span>
-                                    </div>
-                                  </div>
+                                <td className="border border-black w-[32%] px-2 font-bold text-[#001e47]">
+                                  {isFirst ? targetFull : ''}
                                 </td>
-
-                                {/* ACCIÓN / INSTRUCCIÓN */}
-                                <td className="border border-slate-400 p-1.5">
-                                  <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[9.5px] text-slate-800 mb-1.5">
-                                    <span className="inline-flex items-center gap-1">
-                                      <span className="w-3 h-3 border border-slate-500 inline-block shrink-0" />
-                                      <span>V°B° / Aprobación</span>
-                                    </span>
-                                    <span className="inline-flex items-center gap-1">
-                                      <span className="w-3 h-3 border border-slate-500 inline-block shrink-0" />
-                                      <span>Informe</span>
-                                    </span>
-                                    <span className="inline-flex items-center gap-1">
-                                      <span className="w-3 h-3 border border-slate-500 inline-block shrink-0" />
-                                      <span>Atención / Trámite</span>
-                                    </span>
-                                    <span className="inline-flex items-center gap-1">
-                                      <span className="w-3 h-3 border border-slate-500 inline-block shrink-0" />
-                                      <span>Archivo</span>
-                                    </span>
-                                  </div>
-                                  <div>
-                                    <span className="text-[8.5px] font-bold text-slate-500 uppercase block">
-                                      DETALLE / PROVEÍDO:
-                                    </span>
-                                    {isFirst && printSlipDoc.observations && (
-                                      <p className="text-[9.5px] text-slate-800 leading-tight mt-0.5">
-                                        {printSlipDoc.observations}
-                                      </p>
-                                    )}
-                                  </div>
+                                <td
+                                  rowSpan={2}
+                                  className="border border-black px-2 pt-1 text-center align-top text-[10px]"
+                                >
+                                  Firma y sello (nombre y cargo):
                                 </td>
-
-                                {/* RECEPCIÓN (SELLO / FIRMA) */}
-                                <td className="border border-slate-400 p-1.5 align-bottom text-center">
-                                  <div className="h-full flex flex-col justify-end">
-                                    <div className="border-t border-slate-300 pt-0.5 text-[8.5px] text-slate-400 font-semibold">
-                                      Sello / Firma Recibido
-                                    </div>
-                                  </div>
+                                <td
+                                  rowSpan={2}
+                                  className="border border-black px-2 pt-1 text-center align-top text-[10px]"
+                                >
+                                  Firma y sello (nombre y cargo):
                                 </td>
                               </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
+                              <tr className="h-[68px]">
+                                <td
+                                  rowSpan={2}
+                                  colSpan={2}
+                                  className="border border-black p-2 align-top text-[10px]"
+                                >
+                                  {isFirst && printSlipDoc.observations
+                                    ? printSlipDoc.observations
+                                    : ''}
+                                </td>
+                              </tr>
+                              <tr className="h-[24px]">
+                                <td className="border border-black px-2 text-left text-[10px]">
+                                  Fecha: {isFirst ? dateFormatted : ''}
+                                </td>
+                                <td className="border border-black px-2 text-left text-[10px]">
+                                  Fecha:
+                                </td>
+                              </tr>
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
 
-                    {/* 3. CIERRE DEL PROCESO */}
-                    <div className="border border-slate-300 rounded-md px-3 py-2 bg-slate-50/40 text-[10px] space-y-3">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <span className="font-bold text-[#1d4e89] uppercase">
-                          3. CIERRE DEL PROCESO:
-                        </span>
-                        <span className="text-slate-700 font-semibold">
-                          Fecha: _____/_____/{docYear}
-                        </span>
-                        <span className="text-slate-400">•</span>
-                        <span className="font-semibold text-slate-700">Estado:</span>
-                        <span className="inline-flex items-center gap-1 text-slate-800">
-                          <span className="w-3 h-3 border border-slate-500 inline-block" />
-                          <span>Atendido / Resuelto</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1 text-slate-800">
-                          <span className="w-3 h-3 border border-slate-500 inline-block" />
-                          <span>Archivado</span>
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-12 gap-3 items-end pt-1">
-                        <div className="col-span-5 flex items-baseline gap-1">
-                          <span className="text-slate-600 font-semibold shrink-0">
-                            Archivado en / Carpeta:
-                          </span>
-                          <span className="flex-1 border-b border-slate-400">&nbsp;</span>
-                        </div>
-                        <div className="col-span-3 flex items-baseline gap-1">
-                          <span className="text-slate-600 font-semibold shrink-0">
-                            N° Fojas Final:
-                          </span>
-                          <span className="flex-1 border-b border-slate-400">&nbsp;</span>
-                        </div>
-                        <div className="col-span-4 text-center">
-                          <div className="border-t border-slate-400 pt-0.5 text-[9px] text-slate-500 font-semibold w-4/5 mx-auto">
-                            Firma Responsable Cierre
-                          </div>
-                        </div>
-                      </div>
-                    </div>
+                    <div className="text-right text-[10px] text-slate-600 pt-0.5">Página 1</div>
                   </div>
                 );
               })()

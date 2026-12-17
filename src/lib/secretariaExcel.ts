@@ -1,4 +1,8 @@
-import { cleanAiSummaryText, type SecretariaDocument } from './secretariaTypes';
+import {
+  cleanAiSummaryText,
+  formatFriendlyLabel,
+  type SecretariaDocument,
+} from './secretariaTypes';
 
 export async function downloadSecretariaExcel(
   records: SecretariaDocument[],
@@ -185,6 +189,79 @@ export async function downloadSecretariaExcel(
   const a = document.createElement('a');
   a.href = url;
   a.download = `Libro_Secretaria_ENDE_${new Date().toISOString().split('T')[0]}.xlsx`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function formatDateDdMmYyyy(isoDate: string): string {
+  const parts = (isoDate || '').split('-');
+  if (parts.length === 3) {
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  return isoDate || '';
+}
+
+/**
+ * Descarga la Hoja de Ruta oficial aprobada GAF-05-01 en Excel (.xlsx) rellenada con los datos del documento
+ */
+export async function downloadHojaDeRutaGafExcel(
+  doc: SecretariaDocument,
+  options?: { responsibleName?: string; prefillPass1?: boolean }
+): Promise<void> {
+  const { default: ExcelJS } = await import('exceljs');
+  const tplRes = await fetch('/templates/GAF-05-01_ENDE_DEORURO.xlsx');
+  if (!tplRes.ok) {
+    throw new Error('No se encontró la plantilla oficial GAF-05-01.');
+  }
+
+  const tplBuffer = await tplRes.arrayBuffer();
+  const book = new ExcelJS.Workbook();
+  await book.xlsx.load(tplBuffer);
+
+  const sheet = book.worksheets[0];
+  if (!sheet) {
+    throw new Error('La plantilla GAF-05-01 no contiene hojas válidas.');
+  }
+
+  const formattedDate = formatDateDdMmYyyy(doc.received_date);
+  const receptionDateTime = doc.received_time
+    ? `${formattedDate} ${doc.received_time}`
+    : formattedDate;
+  const senderDisplay = doc.sender_name
+    ? `${doc.sender_name} - ${formatFriendlyLabel(doc.sender_unit)}`
+    : formatFriendlyLabel(doc.sender_unit);
+  const targetDisplay = doc.target_person
+    ? `${formatFriendlyLabel(doc.target_area)} (${doc.target_person})`
+    : formatFriendlyLabel(doc.target_area);
+
+  sheet.getCell('C5').value = receptionDateTime;
+  sheet.getCell('F5').value = String(doc.correlative_number).padStart(4, '0');
+  sheet.getCell('H5').value = options?.responsibleName || doc.created_by || 'Secretaría';
+
+  sheet.getCell('C6').value = senderDisplay;
+  sheet.getCell('H6').value = doc.cite_number && doc.cite_number !== 'S/N' ? doc.cite_number : 'S/N';
+
+  sheet.getCell('C7').value = `${formatFriendlyLabel(doc.doc_type).toUpperCase()} — ${doc.subject}`;
+
+  sheet.getCell('C8').value = formattedDate;
+  sheet.getCell('F8').value = doc.folios || '1';
+
+  if (options?.prefillPass1 !== false) {
+    sheet.getCell('D11').value = targetDisplay;
+    if (doc.observations) {
+      sheet.getCell('B12').value = doc.observations;
+    }
+  }
+
+  const outBytes = await book.xlsx.writeBuffer();
+  const url = URL.createObjectURL(
+    new Blob([outBytes as ArrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    })
+  );
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `GAF-05-01_Hoja_de_Ruta_${String(doc.correlative_number).padStart(4, '0')}.xlsx`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

@@ -66,13 +66,14 @@ export const SECRETARIA_FLOW_OPTIONS: { value: SecretariaFlowDirection; label: s
   { value: 'SALIDA', label: 'SALIDA · Derivación / Despacho', hint: 'Documento emitido o derivado hacia otra área' },
 ];
 
-export const SECRETARIA_PRIMARY_DOC_TYPES = ['NOTA', 'CARTA', 'INFORME'] as const;
+export const SECRETARIA_PRIMARY_DOC_TYPES = ['NOTA', 'CARTA', 'INFORME', 'SOLICITUD'] as const;
 export const SECRETARIA_EXTRA_DOC_TYPES = ['MEMORÁNDUM', 'CIRCULAR', 'RESOLUCIÓN'] as const;
 
 export const SECRETARIA_DOC_TYPES = [
   'NOTA',
   'CARTA',
   'INFORME',
+  'SOLICITUD',
   'MEMORÁNDUM',
   'CIRCULAR',
   'RESOLUCIÓN',
@@ -322,6 +323,7 @@ export function formatFriendlyLabel(raw: string): string {
     NOTA: 'Nota',
     CARTA: 'Carta',
     INFORME: 'Informe',
+    SOLICITUD: 'Solicitud',
     MEMORÁNDUM: 'Memorándum',
     CIRCULAR: 'Circular',
     RESOLUCIÓN: 'Resolución',
@@ -461,6 +463,42 @@ export function splitAiSummaryBullets(raw?: string | null): string[] {
     .split('\n')
     .map((line) => line.replace(/^•\s*/, '').trim())
     .filter(Boolean);
+}
+
+/**
+ * Extrae automáticamente el número de CITE o código institucional desde texto o nombre de archivo
+ */
+export function extractCiteFromText(source?: string | null): string {
+  if (!source) return '';
+  const text = String(source).slice(0, 6000);
+
+  // 1. Etiqueta explícita "CITE: XXX-123/2026" o "CITE N° ..."
+  const explicitCite = text.match(
+    /\bCITE\s*(?:N[°º.]?|No\.?|#)?\s*[:.-]?\s*([A-Z]{1,10}(?:\s*[-./_]\s*[A-Z0-9]{1,12}){1,6})/i
+  );
+  if (explicitCite?.[1]) {
+    return explicitCite[1].replace(/\s+/g, '').replace(/_/g, '-').toUpperCase().slice(0, 60);
+  }
+
+  // 2. Códigos institucionales frecuentes en ENDE DEORURO (ej. ENDEOR-GG-045/2026, SO-2612-5682, GAF-05-01, INF-SI-088/2026)
+  const institutionalCode = text.match(
+    /\b((?:ENDE(?:OR)?|GG|GAF|SAF|GT|GC|SI|SSO|RRHH|SO|INF|MEM|CIR|RES|ODECO|ADM|TEC|COM|EXT)[-./_][A-Z0-9]+(?:[-./_][A-Z0-9]+){0,5})\b/i
+  );
+  if (institutionalCode?.[1]) {
+    const candidate = institutionalCode[1].replace(/_/g, '-').toUpperCase();
+    // Asegurar que contenga al menos un dígito para no confundir siglas sueltas
+    if (/\d/.test(candidate)) {
+      return candidate.slice(0, 60);
+    }
+  }
+
+  // 3. Formato general SIGLA-NUMERO/AÑO (ej. CONT-089/2026, 0142/2026)
+  const slashYear = text.match(/\b([A-Z]{2,10}[-./]\d{1,6}\/20\d{2})\b/i);
+  if (slashYear?.[1]) {
+    return slashYear[1].toUpperCase();
+  }
+
+  return '';
 }
 
 export const SECRETARIA_SQL_MIGRATION = `-- Ejecutar en Supabase SQL Editor para activar el Módulo de Secretaría

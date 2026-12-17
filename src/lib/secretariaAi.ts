@@ -1,7 +1,7 @@
 import zlib from 'node:zlib';
 import * as XLSX from 'xlsx';
 import { z } from 'zod';
-import { cleanAiSummaryText, getFileKind } from './secretariaTypes';
+import { cleanAiSummaryText, extractCiteFromText, getFileKind } from './secretariaTypes';
 
 const DEFAULT_SUPABASE_ORIGIN = 'https://csrvhmxmcnxlmvwnrksm.supabase.co';
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
@@ -373,8 +373,8 @@ Reglas estrictas:
 1. Escribe en español claro, directo y sin caracteres especiales ni formato markdown.
 2. En "summary", escribe 2 o 3 oraciones cortas completas separadas por "\\n", comenzando cada una con "• " (máximo 340 caracteres en total, NUNCA dejes una oración incompleta): qué solicita o informa, lugar/fecha/monto clave y acción requerida. No inventes datos.
 3. En "suggestedSubject", redacta un asunto corto y claro (máximo 100 caracteres).
-4. En "suggestedCite", coloca el número de CITE o código del documento si aparece explícitamente, o "" si no tiene.
-5. En "suggestedDocType", indica NOTA, CARTA, INFORME, MEMORÁNDUM, CIRCULAR o RESOLUCIÓN si es evidente, o "".
+4. En "suggestedCite", extrae con máxima precisión el número de CITE, código u orden del documento (ej. "ENDEOR-GG-0142/2026", "GAF-05-01", "SO-2612-5682", "INF-SI-088/2026", "GG-2662", o el código que aparezca junto a CITE:, N°, Ref. o cabecera), o "" si realmente no tiene ningún código.
+5. En "suggestedDocType", indica NOTA, CARTA, INFORME, SOLICITUD, MEMORÁNDUM, CIRCULAR o RESOLUCIÓN si es evidente, o "".
 Devuelve ÚNICAMENTE un objeto JSON válido de una sola línea con escapes \\n dentro de summary:
 {"summary":"• Oración 1.\\n• Oración 2.","suggestedSubject":"...","suggestedCite":"...","suggestedDocType":"..."}`;
 
@@ -446,6 +446,7 @@ Devuelve ÚNICAMENTE un objeto JSON válido de una sola línea con escapes \\n d
   };
 
   let response: Response | null = null;
+  let localRegexCite = extractCiteFromText(params.fileName);
 
   if (kind === 'image') {
     const mediaType =
@@ -470,6 +471,7 @@ Devuelve ÚNICAMENTE un objeto JSON válido de una sola línea con escapes \\n d
   } else if (kind === 'pdf') {
     const b64 = buffer.byteLength <= 14 * 1024 * 1024 ? buffer.toString('base64') : null;
     const extractedPdfText = extractPdfTextFallback(buffer);
+    localRegexCite = extractCiteFromText(extractedPdfText) || localRegexCite;
 
     if (b64) {
       try {
@@ -508,6 +510,7 @@ Devuelve ÚNICAMENTE un objeto JSON válido de una sola línea con escapes \\n d
     }
   } else if (kind === 'excel') {
     const tableText = extractSpreadsheetText(buffer);
+    localRegexCite = extractCiteFromText(tableText) || localRegexCite;
     if (!tableText) {
       throw new Error('La hoja de cálculo parece estar vacía.');
     }
@@ -521,6 +524,7 @@ Devuelve ÚNICAMENTE un objeto JSON válido de una sola línea con escapes \\n d
         .join(' ')
         .slice(0, MAX_TEXT_CHARS);
     }
+    localRegexCite = extractCiteFromText(docText) || localRegexCite;
     if (!docText || docText.length < 15) {
       throw new Error('No se encontró texto legible en el documento Word.');
     }
@@ -528,11 +532,22 @@ Devuelve ÚNICAMENTE un objeto JSON válido de una sola línea con escapes \\n d
     response = await callProvider([{ type: 'text', text: textPrompt }], textPrompt);
   } else {
     const plain = buffer.toString('utf8').slice(0, MAX_TEXT_CHARS);
+    localRegexCite = extractCiteFromText(plain) || localRegexCite;
     const textPrompt = `Datos de contexto:\n${ctxLines}\n\nContenido:\n${plain}`;
     response = await callProvider([{ type: 'text', text: textPrompt }], textPrompt);
   }
 
   if (!response.ok) {
+    // Si la IA falla (ej. clave local vencida), devolver al menos el CITE extraído directamente del documento
+    if (localRegexCite) {
+      return {
+        summary: '',
+        suggestedSubject: '',
+        suggestedCite: localRegexCite,
+        suggestedDocType: '',
+        model: 'local-cite-extractor',
+      };
+    }
     if ([401, 403].includes(response.status)) {
       throw new Error(
         'La clave de IA no está activa o expiró. Verifica ANTHROPIC_API_KEY / OPENCODE_GO_API_KEY en Vercel.'
@@ -553,11 +568,22 @@ Devuelve ÚNICAMENTE un objeto JSON válido de una sola línea con escapes \\n d
     : resultJson.choices?.[0]?.message?.content;
 
   if (typeof rawOutput !== 'string' || !rawOutput.trim()) {
+    if (localRegexCite) {
+      return {
+        summary: '',
+        suggestedSubject: '',
+        suggestedCite: localRegexCite,
+        suggestedDocType: '',
+        model: 'local-cite-extractor',
+      };
+    }
     throw new Error('La IA devolvió una respuesta vacía.');
   }
 
+  const parsedSummary = parseAiSummaryJson(rawOutput);
   return {
-    ...parseAiSummaryJson(rawOutput),
+    ...parsedSummary,
+    suggestedCite: parsedSummary.suggestedCite || localRegexCite || '',
     model,
   };
 }

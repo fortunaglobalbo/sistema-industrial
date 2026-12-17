@@ -100,11 +100,19 @@ await assert.rejects(
 
 console.log("OK: secretaria migration & constraints passed (2 valid rows, 4 constraint checks).");
 
-// 4. Validar limpieza de resúmenes IA (JSON truncado, \n escapados y fragmentos cortados)
+// 4. Validar limpieza de resúmenes IA, tipo SOLICITUD, extractor de CITE y plantilla oficial GAF-05-01
 const tsSource = await readFile(
   new URL("../src/lib/secretariaTypes.ts", import.meta.url),
   "utf8"
 );
 assert.ok(tsSource.includes("export function cleanAiSummaryText"));
 assert.ok(tsSource.includes("export function splitAiSummaryBullets"));
+assert.ok(tsSource.includes("export function extractCiteFromText"));
+assert.ok(tsSource.includes("'SOLICITUD'"));
+
+const gafTemplate = await readFile(
+  new URL("../public/templates/GAF-05-01_ENDE_DEORURO.xlsx", import.meta.url)
+);
+assert.ok(gafTemplate.byteLength > 20000, "Plantilla oficial GAF-05-01 debe existir en public/templates");
+
 

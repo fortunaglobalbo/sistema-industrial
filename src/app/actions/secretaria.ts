@@ -333,3 +333,64 @@ export async function syncLocalSecretariaToSupabase(
     };
   }
 }
+
+export interface SecretariaWorkerSuggestion {
+  name: string;
+  position: string;
+  department: string;
+}
+
+function toTitleCaseName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s{2,}/g, ' ')
+    .toLowerCase()
+    .replace(/(^|\s)\S/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Obtiene el padrón de personal de ENDE DEORURO para autocompletado instantáneo de remitentes
+ */
+export async function getSecretariaWorkersDirectory(): Promise<SecretariaWorkerSuggestion[]> {
+  const defaultList: SecretariaWorkerSuggestion[] = [
+    {
+      name: 'Tatiana Torres Andrade',
+      position: 'Supervisor de Seguridad Industrial',
+      department: 'Seguridad Industrial',
+    },
+  ];
+
+  try {
+    const { data, error } = await supabase
+      .from('workers')
+      .select('full_name, position, department')
+      .order('full_name', { ascending: true })
+      .limit(500);
+
+    if (error || !data) {
+      return defaultList;
+    }
+
+    const map = new Map<string, SecretariaWorkerSuggestion>();
+    for (const def of defaultList) {
+      map.set(def.name.toUpperCase(), def);
+    }
+
+    for (const row of data) {
+      const rawName = String(row.full_name || '').trim();
+      if (!rawName || rawName === '-') continue;
+      const key = rawName.replace(/\s{2,}/g, ' ').toUpperCase();
+      if (!map.has(key)) {
+        map.set(key, {
+          name: toTitleCaseName(rawName),
+          position: toTitleCaseName(String(row.position || '')),
+          department: toTitleCaseName(String(row.department || '')),
+        });
+      }
+    }
+
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+  } catch {
+    return defaultList;
+  }
+}
