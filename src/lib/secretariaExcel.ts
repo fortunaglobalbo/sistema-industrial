@@ -97,7 +97,12 @@ export async function downloadSecretariaExcel(
     const filesSummary =
       doc.attachments.length > 0
         ? `${doc.attachments.length} archivo(s):\n` +
-          doc.attachments.map((a) => `${a.name} (${a.url})`).join('\n')
+          doc.attachments
+            .map(
+              (a) =>
+                `${a.name}${a.aiSummary ? `\nResumen IA: ${a.aiSummary.replace(/\n+/g, ' ')}` : ''}`
+            )
+            .join('\n\n')
         : 'Pendiente de digitalizar';
 
     const row = sheet.addRow([

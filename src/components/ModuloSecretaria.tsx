@@ -84,6 +84,7 @@ type QuickPill = 'TODOS' | 'URGENTES' | 'NOTA' | 'CARTA' | 'INFORME' | 'SIN_ARCH
 
 interface ModuloSecretariaProps {
   currentUserName?: string;
+  homeSignal?: number;
 }
 
 function createDemoRecords(): SecretariaDocument[] {
@@ -195,7 +196,10 @@ function getStatusBadge(status: string): string {
   }
 }
 
-export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: ModuloSecretariaProps) {
+export default function ModuloSecretaria({
+  currentUserName = 'Secretaría',
+  homeSignal = 0,
+}: ModuloSecretariaProps) {
   const [documents, setDocuments] = useState<SecretariaDocument[]>([]);
   const [loading, setLoading] = useState(true);
   const [dbReady, setDbReady] = useState(true);
@@ -244,11 +248,14 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [attachingDocId, setAttachingDocId] = useState<string | null>(null);
 
-  // Visor modal de archivos
+  // Visor modal de archivos y estados de Resumen IA
   const [previewFile, setPreviewFile] = useState<{
     attachment: SecretariaAttachment;
     doc: SecretariaDocument;
   } | null>(null);
+  const [summarizingIds, setSummarizingIds] = useState<Record<string, boolean>>({});
+  const [expandedSummaries, setExpandedSummaries] = useState<Record<string, boolean>>({});
+  const [aiFormErrors, setAiFormErrors] = useState<Record<string, string>>({});
 
   // Impresión (Hoja de Ruta Oficial o Libro General)
   const [printMode, setPrintMode] = useState<'slip' | 'book'>('slip');
@@ -269,6 +276,22 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
   useEffect(() => {
     void loadDocuments(true);
   }, []);
+
+  // Botón "Menú Principal" del encabezado: regresa siempre a la vista principal de Secretaría (Mis Archivos)
+  useEffect(() => {
+    if (homeSignal > 0) {
+      setViewMode('files');
+      setEditingId(null);
+      setPreviewFile(null);
+      setShowCloudModal(false);
+      setQuickPill('TODOS');
+      setFilterArea('TODOS');
+      setSearchTerm('');
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  }, [homeSignal]);
 
   const readLocalDocs = (): SecretariaDocument[] => {
     if (typeof window === 'undefined') return [];
@@ -500,18 +523,129 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
     setViewMode('register');
   };
 
+  const requestAiSummary = async (
+    att: SecretariaAttachment,
+    context?: {
+      docType?: string;
+      senderUnit?: string;
+      targetArea?: string;
+      subject?: string;
+      citeNumber?: string;
+    }
+  ): Promise<{
+    summary?: string;
+    suggestedSubject?: string;
+    suggestedCite?: string;
+    suggestedDocType?: string;
+    model?: string;
+    error?: string;
+  }> => {
+    try {
+      const response = await fetch('/api/secretaria/summarize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileUrl: att.url,
+          fileName: att.name,
+          mimeType: att.mimeType,
+          context,
+        }),
+      });
+      const json = await response.json();
+      if (!response.ok || json.error) {
+        return { error: json.error || 'No se pudo generar el resumen con IA.' };
+      }
+      return json;
+    } catch {
+      return { error: 'No se pudo conectar con el servicio de resumen IA.' };
+    }
+  };
+
+  const summarizeFormAttachment = async (
+    att: SecretariaAttachment,
+    autoFilenameSubject?: string
+  ) => {
+    setSummarizingIds((prev) => ({ ...prev, [att.id]: true }));
+    setAiFormErrors((prev) => {
+      const copy = { ...prev };
+      delete copy[att.id];
+      return copy;
+    });
+
+    const res = await requestAiSummary(att, {
+      docType: docType === 'OTRO' ? customDocType : docType,
+      senderUnit: senderUnit === 'OTRO' ? customSenderUnit : senderUnit,
+      targetArea: targetArea === 'OTRO' ? customTargetArea : targetArea,
+      subject,
+      citeNumber,
+    });
+
+    setSummarizingIds((prev) => ({ ...prev, [att.id]: false }));
+
+    if (res.error || !res.summary) {
+      setAiFormErrors((prev) => ({
+        ...prev,
+        [att.id]: res.error || 'Resumen IA no disponible en este entorno.',
+      }));
+      return;
+    }
+
+    const generatedAt = new Date().toISOString();
+    setAttachments((prev) =>
+      prev.map((item) =>
+        item.id === att.id
+          ? {
+              ...item,
+              aiSummary: res.summary,
+              aiGeneratedAt: generatedAt,
+              aiModel: res.model || 'claude-haiku-5-5',
+            }
+          : item
+      )
+    );
+
+    if (res.suggestedSubject) {
+      const cleanSuggested = res.suggestedSubject.trim();
+      setSubject((prev) => {
+        const cur = prev.trim();
+        if (!cur || (autoFilenameSubject && cur === autoFilenameSubject)) {
+          return cleanSuggested;
+        }
+        return prev;
+      });
+    }
+
+    if (res.suggestedCite) {
+      const cleanCite = res.suggestedCite.trim();
+      setCiteNumber((prev) => (!prev.trim() ? cleanCite : prev));
+    }
+
+    if (!editingId && res.suggestedDocType) {
+      const upperType = res.suggestedDocType.trim().toUpperCase();
+      if ((SECRETARIA_PRIMARY_DOC_TYPES as readonly string[]).includes(upperType)) {
+        setDocType(upperType);
+        setShowOtherTypePicker(false);
+      }
+    }
+  };
+
   const handleFormFiles = async (fileList: FileList | File[]) => {
     setUploadingFiles(true);
     const uploaded = await uploadFilesToStorage(fileList);
     setUploadingFiles(false);
     if (uploaded.length > 0) {
       setAttachments((prev) => [...prev, ...uploaded]);
+      let autoSuggested = '';
       if (!subject.trim()) {
-        const suggested = uploaded[0].name
+        autoSuggested = uploaded[0].name
           .replace(/\.[^.]+$/, '')
           .replace(/[_-]+/g, ' ')
           .trim();
-        if (suggested) setSubject(suggested);
+        if (autoSuggested) setSubject(autoSuggested);
+      }
+      // Analizar automáticamente con IA al momento de subir cada archivo
+      for (const att of uploaded) {
+        void summarizeFormAttachment(att, autoSuggested);
       }
     }
   };
@@ -726,6 +860,109 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
     }
   };
 
+  const summarizeExistingDocAttachment = async (
+    doc: SecretariaDocument,
+    att: SecretariaAttachment,
+    options?: { silentError?: boolean }
+  ) => {
+    setSummarizingIds((prev) => ({ ...prev, [att.id]: true }));
+
+    const res = await requestAiSummary(att, {
+      docType: doc.doc_type,
+      senderUnit: doc.sender_unit,
+      targetArea: doc.target_area,
+      subject: doc.subject,
+      citeNumber: doc.cite_number,
+    });
+
+    setSummarizingIds((prev) => ({ ...prev, [att.id]: false }));
+
+    if (res.error || !res.summary) {
+      if (!options?.silentError) {
+        Swal.fire({
+          icon: 'warning',
+          title: 'No se pudo generar el resumen IA',
+          text: res.error || 'Verifica la conexión del proveedor de IA.',
+        });
+      }
+      return;
+    }
+
+    const enrichedAtt: SecretariaAttachment = {
+      ...att,
+      aiSummary: res.summary,
+      aiGeneratedAt: new Date().toISOString(),
+      aiModel: res.model || 'claude-haiku-5-5',
+    };
+
+    // Usar la versión más reciente del documento en memoria
+    let targetDoc = doc;
+    setDocuments((prev) => {
+      const found = prev.find((d) => d.id === doc.id);
+      if (found) targetDoc = found;
+      return prev;
+    });
+
+    const newAttachments = targetDoc.attachments.map((a) =>
+      a.id === att.id ? enrichedAtt : a
+    );
+
+    const payload: SecretariaDocumentInput = {
+      correlativeNumber: targetDoc.correlative_number,
+      flowDirection: targetDoc.flow_direction,
+      docType: targetDoc.doc_type,
+      citeNumber: targetDoc.cite_number,
+      receivedDate: targetDoc.received_date,
+      receivedTime: targetDoc.received_time,
+      senderUnit: targetDoc.sender_unit,
+      senderName: targetDoc.sender_name,
+      targetArea: targetDoc.target_area,
+      targetPerson: targetDoc.target_person,
+      subject: targetDoc.subject,
+      folios: targetDoc.folios,
+      priority: targetDoc.priority,
+      status: targetDoc.status,
+      observations: targetDoc.observations,
+      attachments: newAttachments,
+      createdBy: targetDoc.created_by,
+    };
+
+    if (dbReady && !targetDoc.id.startsWith('local-') && !targetDoc.id.startsWith('demo-')) {
+      const saved = await saveSecretariaDocument(payload, targetDoc.id);
+      if (saved.success && saved.record) {
+        setDocuments((prev) =>
+          prev.map((d) => (d.id === targetDoc.id ? saved.record! : d))
+        );
+        setPreviewFile((prev) =>
+          prev && prev.attachment.id === att.id
+            ? { doc: saved.record!, attachment: enrichedAtt }
+            : prev
+        );
+      }
+    } else {
+      persistDocumentLocally(payload, targetDoc.id);
+      setPreviewFile((prev) =>
+        prev && prev.attachment.id === att.id
+          ? { doc: { ...targetDoc, attachments: newAttachments }, attachment: enrichedAtt }
+          : prev
+      );
+    }
+
+    setExpandedSummaries((prev) => ({ ...prev, [att.id]: true }));
+  };
+
+  const handleToggleOrGenerateSummary = (
+    doc: SecretariaDocument,
+    att: SecretariaAttachment,
+    forceRegenerate = false
+  ) => {
+    if (att.aiSummary && !forceRegenerate) {
+      setExpandedSummaries((prev) => ({ ...prev, [att.id]: !prev[att.id] }));
+      return;
+    }
+    void summarizeExistingDocAttachment(doc, att, { silentError: false });
+  };
+
   const handleAttachToExistingRow = async (doc: SecretariaDocument, fileList: FileList | File[]) => {
     setAttachingDocId(doc.id);
     const uploaded = await uploadFilesToStorage(fileList);
@@ -755,9 +992,15 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
       createdBy: doc.created_by,
     };
 
+    let updatedDocRecord: SecretariaDocument = {
+      ...doc,
+      attachments: updatedAttachments,
+    };
+
     if (dbReady && !doc.id.startsWith('local-') && !doc.id.startsWith('demo-')) {
       const res = await saveSecretariaDocument(payload, doc.id);
       if (res.success && res.record) {
+        updatedDocRecord = res.record;
         setDocuments((prev) => prev.map((d) => (d.id === doc.id ? res.record! : d)));
       }
     } else {
@@ -768,10 +1011,15 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
     Swal.fire({
       icon: 'success',
       title: 'Archivo subido',
-      text: `Adjuntado al registro #${doc.correlative_number}.`,
-      timer: 1400,
+      text: `Adjuntado al registro #${doc.correlative_number}. Generando resumen con IA...`,
+      timer: 1600,
       showConfirmButton: false,
     });
+
+    // Generar resumen con IA automáticamente para cada archivo recién subido
+    for (const att of uploaded) {
+      void summarizeExistingDocAttachment(updatedDocRecord, att, { silentError: true });
+    }
   };
 
   const handleDeleteDoc = async (doc: SecretariaDocument) => {
@@ -920,7 +1168,7 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
           doc.target_area,
           formatFriendlyLabel(doc.target_area),
           doc.subject,
-          ...doc.attachments.map((a) => a.name),
+          ...doc.attachments.flatMap((a) => [a.name, a.aiSummary || '']),
         ]
           .join(' ')
           .toLowerCase();
@@ -1199,38 +1447,86 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
               </div>
 
               {attachments.length > 0 && (
-                <div className="flex flex-wrap gap-2">
-                  {attachments.map((att) => (
-                    <div
-                      key={att.id}
-                      className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 text-emerald-950 px-3 py-1.5 rounded-xl text-xs"
-                    >
-                      <Paperclip className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                      <span className="font-bold max-w-[180px] truncate">{att.name}</span>
-                      <span className="text-[10px] text-emerald-700">
-                        ({formatFileSize(att.sizeBytes)})
-                      </span>
-                      <a
-                        href={att.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[#002f6c] hover:underline font-bold"
-                        onClick={(e) => e.stopPropagation()}
+                <div className="space-y-2.5">
+                  {attachments.map((att) => {
+                    const isSummarizing = Boolean(summarizingIds[att.id]);
+                    const aiErr = aiFormErrors[att.id];
+                    return (
+                      <div
+                        key={att.id}
+                        className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3 space-y-2"
                       >
-                        Ver
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setAttachments((prev) => prev.filter((item) => item.id !== att.id))
-                        }
-                        className="text-red-600 hover:text-red-800 cursor-pointer"
-                        title="Quitar archivo"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Paperclip className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                            <span className="font-bold truncate max-w-[240px]">{att.name}</span>
+                            <span className="text-[10px] text-emerald-700 shrink-0">
+                              ({formatFileSize(att.sizeBytes)})
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isSummarizing}
+                              onClick={() => void summarizeFormAttachment(att)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-purple-100 hover:bg-purple-200 text-purple-900 border border-purple-300 text-[11px] font-bold cursor-pointer disabled:opacity-60"
+                              title="Generar o actualizar resumen con IA"
+                            >
+                              {isSummarizing ? (
+                                <RefreshCw className="w-3 h-3 animate-spin text-purple-700" />
+                              ) : (
+                                <Sparkles className="w-3 h-3 text-purple-700" />
+                              )}
+                              <span>
+                                {isSummarizing
+                                  ? 'Resumiendo con IA...'
+                                  : att.aiSummary
+                                  ? 'Actualizar IA'
+                                  : 'Resumen IA'}
+                              </span>
+                            </button>
+
+                            <a
+                              href={att.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[#002f6c] hover:underline font-bold px-1.5"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              Ver
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setAttachments((prev) => prev.filter((item) => item.id !== att.id))
+                              }
+                              className="text-red-600 hover:text-red-800 cursor-pointer"
+                              title="Quitar archivo"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {att.aiSummary && (
+                          <div className="bg-white border border-purple-200 rounded-xl p-2.5 text-[11px] text-slate-800 space-y-1 shadow-xs">
+                            <div className="flex items-center gap-1.5 text-[10px] font-bold text-purple-800 uppercase">
+                              <Sparkles className="w-3 h-3 text-amber-500" />
+                              <span>Resumen IA del documento</span>
+                            </div>
+                            <p className="whitespace-pre-line leading-relaxed">{att.aiSummary}</p>
+                          </div>
+                        )}
+
+                        {!att.aiSummary && aiErr && !isSummarizing && (
+                          <p className="text-[10px] text-amber-800 font-semibold">
+                            Archivo listo. ({aiErr})
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -1757,8 +2053,8 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                     <tr className="bg-[#001e47] text-white text-[11px] font-bold border-b-2 border-amber-400">
                       <th className="p-3 w-32">N° / Fecha y Hora</th>
                       <th className="p-3 w-32">Tipo</th>
-                      <th className="p-3 min-w-[280px]">Asunto y Ruta</th>
-                      <th className="p-3 w-52">Archivo</th>
+                      <th className="p-3 min-w-[260px]">Asunto y Ruta</th>
+                      <th className="p-3 min-w-[255px]">Archivo y Resumen IA</th>
                       <th className="p-3 w-48 text-right">Estado y Acciones</th>
                     </tr>
                   </thead>
@@ -1859,33 +2155,111 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                             </div>
                           </td>
 
-                          {/* COLUMNA 4: ARCHIVO */}
+                          {/* COLUMNA 4: ARCHIVO + RESUMEN IA A LADO */}
                           <td className="p-3">
                             {doc.attachments.length > 0 ? (
-                              <div className="space-y-1.5">
-                                {doc.attachments.map((att) => (
-                                  <div key={att.id} className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => setPreviewFile({ attachment: att, doc })}
-                                      className="flex-1 flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold min-w-0 cursor-pointer"
-                                      title={att.name}
-                                    >
-                                      <Eye className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                                      <span className="truncate">Ver archivo</span>
-                                    </button>
-                                    <a
-                                      href={att.url}
-                                      download={att.name}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700"
-                                      title={`Descargar ${att.name}`}
-                                    >
-                                      <Download className="w-3.5 h-3.5" />
-                                    </a>
-                                  </div>
-                                ))}
+                              <div className="space-y-2">
+                                {doc.attachments.map((att) => {
+                                  const isSummarizing = Boolean(summarizingIds[att.id]);
+                                  const isExpanded = Boolean(expandedSummaries[att.id]);
+                                  const hasSummary = Boolean(att.aiSummary);
+
+                                  return (
+                                    <div key={att.id} className="space-y-1.5">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => setPreviewFile({ attachment: att, doc })}
+                                          className="flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer"
+                                          title={att.name}
+                                        >
+                                          <Eye className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                          <span>Ver archivo</span>
+                                        </button>
+
+                                        <button
+                                          type="button"
+                                          disabled={isSummarizing}
+                                          onClick={() =>
+                                            handleToggleOrGenerateSummary(doc, att, false)
+                                          }
+                                          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer disabled:opacity-60 ${
+                                            isExpanded && hasSummary
+                                              ? 'bg-purple-700 text-white border-purple-800 shadow-xs'
+                                              : hasSummary
+                                              ? 'bg-purple-50 hover:bg-purple-100 text-purple-900 border-purple-300'
+                                              : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300'
+                                          }`}
+                                          title={
+                                            hasSummary
+                                              ? 'Ver u ocultar resumen generado por IA'
+                                              : 'Generar resumen rápido con IA sin abrir el archivo'
+                                          }
+                                        >
+                                          {isSummarizing ? (
+                                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                          ) : (
+                                            <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                          )}
+                                          <span>
+                                            {isSummarizing ? 'Resumiendo...' : 'Resumen IA'}
+                                          </span>
+                                        </button>
+
+                                        <a
+                                          href={att.url}
+                                          download={att.name}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="p-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700"
+                                          title={`Descargar ${att.name}`}
+                                        >
+                                          <Download className="w-3.5 h-3.5" />
+                                        </a>
+                                      </div>
+
+                                      {isExpanded && att.aiSummary && (
+                                        <div className="bg-purple-50/80 border border-purple-200 rounded-xl p-2.5 text-[11px] text-slate-800 space-y-1 shadow-xs max-w-sm">
+                                          <div className="flex items-center justify-between gap-2">
+                                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-purple-900 uppercase">
+                                              <Sparkles className="w-3 h-3 text-amber-500" />
+                                              <span>Resumen IA</span>
+                                            </span>
+                                            <div className="flex items-center gap-1">
+                                              <button
+                                                type="button"
+                                                disabled={isSummarizing}
+                                                onClick={() =>
+                                                  handleToggleOrGenerateSummary(doc, att, true)
+                                                }
+                                                className="text-[10px] font-bold text-purple-700 hover:underline cursor-pointer"
+                                                title="Volver a generar resumen"
+                                              >
+                                                Actualizar
+                                              </button>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setExpandedSummaries((prev) => ({
+                                                    ...prev,
+                                                    [att.id]: false,
+                                                  }))
+                                                }
+                                                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                                                title="Cerrar resumen"
+                                              >
+                                                <X className="w-3.5 h-3.5" />
+                                              </button>
+                                            </div>
+                                          </div>
+                                          <p className="whitespace-pre-line leading-relaxed">
+                                            {att.aiSummary}
+                                          </p>
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                                 <button
                                   type="button"
                                   disabled={attachingDocId === doc.id}
@@ -2624,6 +2998,31 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={Boolean(summarizingIds[previewFile.attachment.id])}
+                  onClick={() =>
+                    void summarizeExistingDocAttachment(
+                      previewFile.doc,
+                      previewFile.attachment,
+                      { silentError: false }
+                    )
+                  }
+                  className="flex items-center gap-1.5 bg-purple-600 hover:bg-purple-500 text-white px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {summarizingIds[previewFile.attachment.id] ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                  )}
+                  <span>
+                    {summarizingIds[previewFile.attachment.id]
+                      ? 'Resumiendo...'
+                      : previewFile.attachment.aiSummary
+                      ? 'Actualizar Resumen IA'
+                      : 'Generar Resumen IA'}
+                  </span>
+                </button>
                 <a
                   href={previewFile.attachment.url}
                   download={previewFile.attachment.name}
@@ -2643,6 +3042,15 @@ export default function ModuloSecretaria({ currentUserName = 'Secretaría' }: Mo
                 </button>
               </div>
             </div>
+
+            {previewFile.attachment.aiSummary && (
+              <div className="bg-purple-50 border-b border-purple-200 px-5 py-2.5 text-xs text-slate-800">
+                <span className="font-bold text-purple-900 inline-flex items-center gap-1 mr-2">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-500" /> Resumen IA:
+                </span>
+                <span className="whitespace-pre-line">{previewFile.attachment.aiSummary}</span>
+              </div>
+            )}
 
             <div className="flex-1 bg-slate-100 overflow-auto p-4 flex items-center justify-center min-h-[420px]">
               {(() => {

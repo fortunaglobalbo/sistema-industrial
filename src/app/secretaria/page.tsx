@@ -1,8 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import Link from 'next/link';
-import { Lock, LogOut, ArrowRight, FolderOpen, ArrowLeft } from 'lucide-react';
+import { Lock, LogOut, ArrowRight, FolderOpen, Home } from 'lucide-react';
 import ModuloSecretaria from '@/components/ModuloSecretaria';
 import { TAHOMA_FONT_FAMILY } from '@/lib/secretariaTypes';
 
@@ -13,6 +12,7 @@ export default function SecretariaPage() {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
   const [pinInput, setPinInput] = useState('');
   const [loginError, setLoginError] = useState('');
+  const [homeSignal, setHomeSignal] = useState(0);
 
   useEffect(() => {
     try {
@@ -128,14 +128,7 @@ export default function SecretariaPage() {
             </button>
           </form>
 
-          <div className="pt-3 text-center border-t border-slate-800 flex flex-col gap-2">
-            <Link
-              href="/"
-              className="inline-flex items-center justify-center gap-1.5 text-xs font-bold text-blue-300 hover:text-amber-300 transition"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Volver al Menú Principal</span>
-            </Link>
+          <div className="pt-3 text-center border-t border-slate-800">
             <p className="text-[11px] text-slate-400">
               Uso institucional para Secretaría y Gerencia · ENDE DEORURO S.A.
             </p>
@@ -159,7 +152,12 @@ export default function SecretariaPage() {
         <div className="absolute inset-0 bg-gradient-to-r from-[#001e47]/95 via-[#002f6c]/90 to-[#001530]/95 pointer-events-none" />
 
         <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap justify-between items-center gap-3">
-          <div className="flex items-center gap-3.5">
+          <button
+            type="button"
+            onClick={() => setHomeSignal((n) => n + 1)}
+            className="flex items-center gap-3.5 text-left cursor-pointer"
+            title="Ir a la pantalla principal de Secretaría"
+          >
             <div className="bg-white/95 p-2 rounded-xl shadow-md border border-white/60 shrink-0">
               <img
                 src="/logo_ende_deoruro.png"
@@ -178,15 +176,18 @@ export default function SecretariaPage() {
                 </span>
               </div>
             </div>
-          </div>
+          </button>
 
           <div className="flex items-center gap-2">
-            <Link
-              href="/"
-              className="flex items-center gap-1.5 bg-[#003876]/85 hover:bg-[#004b93] text-white px-3 py-2 rounded-xl text-xs font-bold transition border border-white/20"
+            <button
+              type="button"
+              onClick={() => setHomeSignal((n) => n + 1)}
+              className="flex items-center gap-1.5 bg-[#003876]/85 hover:bg-[#004b93] text-white px-3 py-2 rounded-xl text-xs font-bold transition border border-white/20 cursor-pointer"
+              title="Volver a Mis Archivos en Secretaría"
             >
+              <Home className="w-3.5 h-3.5 text-amber-300" />
               <span>Menú Principal</span>
-            </Link>
+            </button>
             <button
               type="button"
               onClick={handleLogout}
@@ -201,7 +202,7 @@ export default function SecretariaPage() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <ModuloSecretaria />
+        <ModuloSecretaria homeSignal={homeSignal} />
       </main>
     </div>
   );

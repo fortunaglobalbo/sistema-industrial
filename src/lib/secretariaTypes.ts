@@ -7,6 +7,9 @@ export interface SecretariaAttachment {
   mimeType: string;
   sizeBytes: number;
   uploadedAt: string;
+  aiSummary?: string;
+  aiGeneratedAt?: string;
+  aiModel?: string;
 }
 
 export type SecretariaFlowDirection = 'ENTRADA' | 'SALIDA';

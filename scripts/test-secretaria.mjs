@@ -21,6 +21,8 @@ const attachments = [
     mimeType: "application/pdf",
     sizeBytes: 245760,
     uploadedAt: "2026-12-11T12:00:00.000Z",
+    aiSummary: "• Solicita mantenimiento preventivo en subestación.\n• Acción: Aprobación técnica.",
+    aiModel: "claude-haiku-5-5",
   },
 ];
 
