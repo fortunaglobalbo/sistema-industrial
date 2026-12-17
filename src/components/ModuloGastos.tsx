@@ -24,6 +24,7 @@ import {
   X,
   Check,
   Sparkles,
+  BarChart3,
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import {
@@ -62,10 +63,11 @@ import {
   downloadCorporacionConsolidatedExcel,
   parseImportedGastosExcel,
 } from '@/lib/gastosExcel';
+import GastosEstadisticasView from '@/components/GastosEstadisticasView';
 
 const LOCAL_BACKUP_KEY = 'ende_deoruro_gastos_ws_backup_v1';
 
-type ActiveTab = 'items' | 'corporacion' | 'unidades' | 'catalogos';
+type ActiveTab = 'items' | 'corporacion' | 'estadisticas' | 'unidades' | 'catalogos';
 
 interface ModuloGastosProps {
   homeSignal?: number;
@@ -1011,7 +1013,22 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             <TrendingUp
               className={`w-4 h-4 ${activeTab === 'corporacion' ? 'text-amber-300' : 'text-emerald-700'}`}
             />
-            <span>2. Consolidado Corporación (PPTO SIST GAST)</span>
+            <span>2. Consolidado Corporación</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('estadisticas')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+              activeTab === 'estadisticas'
+                ? 'bg-[#002f6c] text-white shadow-sm border border-amber-400/60'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <BarChart3
+              className={`w-4 h-4 ${activeTab === 'estadisticas' ? 'text-amber-300' : 'text-amber-600'}`}
+            />
+            <span>3. Estadísticas y Gráficos</span>
           </button>
 
           <button
@@ -1026,7 +1043,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             <Building2
               className={`w-4 h-4 ${activeTab === 'unidades' ? 'text-amber-300' : 'text-purple-700'}`}
             />
-            <span>3. Unidades y Topes (Mandar a Áreas)</span>
+            <span>4. Unidades y Topes</span>
           </button>
 
           <button
@@ -1041,7 +1058,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             <Settings2
               className={`w-4 h-4 ${activeTab === 'catalogos' ? 'text-amber-300' : 'text-slate-600'}`}
             />
-            <span>4. Catálogos CCO y Partidas</span>
+            <span>5. Catálogos CCO</span>
           </button>
         </div>
 
@@ -1960,6 +1977,17 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* VISTA 2.5: ESTADÍSTICAS Y GRÁFICOS EJECUTIVOS                       */}
+      {/* =================================================================== */}
+      {activeTab === 'estadisticas' && (
+        <GastosEstadisticasView
+          workspace={workspace}
+          computedItems={computedItems}
+          versions={versions}
+        />
       )}
 
       {/* =================================================================== */}

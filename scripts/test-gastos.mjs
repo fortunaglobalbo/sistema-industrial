@@ -80,4 +80,13 @@ const pageSrc = await readFile(
 assert.ok(pageSrc.includes("'2020'"), "PIN 2020 debe estar habilitado en /gastos");
 assert.ok(!pageSrc.includes("(2020)"), "No debe filtrar el PIN 2020 en texto visible");
 
-console.log("OK: gastos_ppto migration, ENDE DEORURO catalogs, 87%/100% formulas & PIN 2020 verified.");
+const statsSrc = await readFile(
+  new URL("../src/components/GastosEstadisticasView.tsx", import.meta.url),
+  "utf8"
+);
+assert.ok(statsSrc.includes("Curva Mensual de Gastos"));
+assert.ok(statsSrc.includes("downloadEstadisticasEjecutivasExcel"));
+assert.ok(statsSrc.includes("Top Partidas / Cuentas con Mayor Presupuesto"));
+
+console.log("OK: gastos_ppto migration, ENDE DEORURO catalogs, 87%/100% formulas, Executive Statistics & PIN 2020 verified.");
+await db.close();

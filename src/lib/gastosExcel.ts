@@ -1045,3 +1045,201 @@ export async function parseImportedGastosExcel(
 
   return { imported, warnings };
 }
+
+/**
+ * 4. EXPORTADOR DE REPORTE ESTADÍSTICO EJECUTIVO PARA GERENCIA Y CORPORACIÓN
+ *    (3 Hojas: 1. Flujo Mensual y Macro-Áreas | 2. Grupos y Top Partidas | 3. Ranking Unidades y Sistemas)
+ */
+export async function downloadEstadisticasEjecutivasExcel(
+  workspace: GastosWorkspace
+): Promise<void> {
+  const { default: ExcelJS } = await import('exceljs');
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'ENDE DEORURO S.A. - Estadísticas de Presupuesto';
+
+  const items = workspace.items.map((it) => computeBudgetItem(it, workspace));
+  const grandBruto = round2(items.reduce((a, b) => a + b.totalBruto100, 0));
+  const grandNeto = round2(items.reduce((a, b) => a + b.totalNeto87, 0));
+
+  // HOJA 1: FLUJO MENSUAL Y MACRO-ÁREAS
+  const ws1 = wb.addWorksheet('1. Flujo Mensual y Áreas', {
+    pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+  ws1.columns = [
+    { width: 18 },
+    { width: 18 },
+    { width: 18 },
+    { width: 18 },
+    { width: 20 },
+    { width: 20 },
+    { width: 14 },
+  ];
+
+  ws1.mergeCells('A1:G1');
+  ws1.getCell('A1').value = `ENDE DEORURO S.A. · INFORME ESTADÍSTICO DE PRESUPUESTO DE GASTOS ${workspace.fiscalYear}`;
+  ws1.getCell('A1').font = { name: 'Tahoma', bold: true, size: 12, color: { argb: 'FFFFFFFF' } };
+  ws1.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF001E47' } };
+  ws1.getRow(1).height = 25;
+
+  ws1.mergeCells('A2:G2');
+  ws1.getCell('A2').value = `VERSIÓN: ${workspace.versionName} · TOTAL NETO 87%: Bs. ${grandNeto.toLocaleString('es-BO', { minimumFractionDigits: 2 })} · 100% CORPORACIÓN: Bs. ${grandBruto.toLocaleString('es-BO', { minimumFractionDigits: 2 })}`;
+  ws1.getCell('A2').font = { name: 'Tahoma', bold: true, size: 9.5, color: { argb: 'FF002F6C' } };
+  ws1.getCell('A2').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEF3C7' } };
+
+  const h1 = ['MES', 'ADM (100% Bs.)', 'COM (100% Bs.)', 'OP (100% Bs.)', 'TOTAL NETO 87%', 'TOTAL 100% CORP.', '% DEL AÑO'];
+  const hr1 = ws1.getRow(4);
+  h1.forEach((txt, i) => {
+    const c = hr1.getCell(i + 1);
+    c.value = txt;
+    c.font = { name: 'Tahoma', bold: true, size: 9, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF002F6C' } };
+    c.alignment = { horizontal: 'center' };
+  });
+
+  GASTOS_MONTHS.forEach((m, idx) => {
+    const r = ws1.getRow(5 + idx);
+    const admNet = round2(items.filter((i) => i.macroArea === 'ADM').reduce((a, b) => a + b.mesesNeto87[m.key], 0));
+    const comNet = round2(items.filter((i) => i.macroArea === 'COM').reduce((a, b) => a + b.mesesNeto87[m.key], 0));
+    const opNet = round2(items.filter((i) => i.macroArea === 'OP').reduce((a, b) => a + b.mesesNeto87[m.key], 0));
+    const netTot = round2(admNet + comNet + opNet);
+    const brutoTot = round2(netTot / 0.87);
+
+    r.getCell(1).value = m.label;
+    r.getCell(2).value = round2(admNet / 0.87);
+    r.getCell(3).value = round2(comNet / 0.87);
+    r.getCell(4).value = round2(opNet / 0.87);
+    r.getCell(5).value = netTot;
+    r.getCell(6).value = brutoTot;
+    r.getCell(7).value = grandBruto > 0 ? round2((brutoTot / grandBruto) * 100) / 100 : 0;
+
+    for (let col = 2; col <= 6; col++) r.getCell(col).numFmt = CURRENCY_FMT;
+    r.getCell(7).numFmt = '0.00%';
+    for (let col = 1; col <= 7; col++) r.getCell(col).font = { name: 'Tahoma', size: 9 };
+  });
+
+  const totM = ws1.getRow(17);
+  totM.getCell(1).value = 'TOTAL ANUAL';
+  for (let col = 2; col <= 6; col++) {
+    const colL = colLetter(col);
+    totM.getCell(col).value = { formula: `SUM(${colL}5:${colL}16)` };
+    totM.getCell(col).numFmt = CURRENCY_FMT;
+  }
+  totM.getCell(7).value = 1;
+  totM.getCell(7).numFmt = '0.00%';
+  for (let col = 1; col <= 7; col++) {
+    totM.getCell(col).font = { name: 'Tahoma', bold: true, size: 9.5, color: { argb: 'FFFFFFFF' } };
+    totM.getCell(col).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF001E47' } };
+  }
+
+  // HOJA 2: RANKING POR PARTIDAS Y GRUPOS
+  const ws2 = wb.addWorksheet('2. Partidas y Grupos');
+  ws2.columns = [
+    { width: 8 },
+    { width: 12 },
+    { width: 42 },
+    { width: 42 },
+    { width: 10 },
+    { width: 18 },
+    { width: 18 },
+    { width: 12 },
+  ];
+
+  const h2 = ['#', 'CUENTA (CNT)', 'NOMBRE DE PARTIDA', 'GRUPO PRESUPUESTARIO', 'ÍTEMS', 'NETO 87% (Bs.)', '100% CORP. (Bs.)', '% PESO'];
+  const hr2 = ws2.getRow(2);
+  h2.forEach((txt, i) => {
+    const c = hr2.getCell(i + 1);
+    c.value = txt;
+    c.font = { name: 'Tahoma', bold: true, size: 9, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF001E47' } };
+  });
+
+  const ptMap = new Map<string, { cnt: string; cuenta: string; grupo: string; count: number; neto: number; bruto: number }>();
+  for (const it of items) {
+    const cur = ptMap.get(it.cnt) || {
+      cnt: it.cnt,
+      cuenta: it.cuentaNombre,
+      grupo: `${it.grp} - ${it.grupoNombre}`,
+      count: 0,
+      neto: 0,
+      bruto: 0,
+    };
+    cur.count += 1;
+    cur.neto = round2(cur.neto + it.totalNeto87);
+    cur.bruto = round2(cur.bruto + it.totalBruto100);
+    ptMap.set(it.cnt, cur);
+  }
+
+  Array.from(ptMap.values())
+    .sort((a, b) => b.bruto - a.bruto)
+    .forEach((pt, idx) => {
+      const r = ws2.getRow(3 + idx);
+      r.getCell(1).value = idx + 1;
+      r.getCell(2).value = pt.cnt;
+      r.getCell(3).value = pt.cuenta;
+      r.getCell(4).value = pt.grupo;
+      r.getCell(5).value = pt.count;
+      r.getCell(6).value = pt.neto;
+      r.getCell(6).numFmt = CURRENCY_FMT;
+      r.getCell(7).value = pt.bruto;
+      r.getCell(7).numFmt = CURRENCY_FMT;
+      r.getCell(8).value = grandBruto > 0 ? round2((pt.bruto / grandBruto) * 100) / 100 : 0;
+      r.getCell(8).numFmt = '0.00%';
+      for (let col = 1; col <= 8; col++) r.getCell(col).font = { name: 'Tahoma', size: 9 };
+    });
+
+  // HOJA 3: RANKING DE UNIDADES Y SISTEMAS ELÉCTRICOS DE ENDE DEORURO
+  const ws3 = wb.addWorksheet('3. Unidades y Sistemas Oruro');
+  ws3.columns = [
+    { width: 8 },
+    { width: 10 },
+    { width: 38 },
+    { width: 28 },
+    { width: 10 },
+    { width: 18 },
+    { width: 18 },
+    { width: 18 },
+    { width: 14 },
+  ];
+
+  const h3 = ['#', 'ÁREA', 'UNIDAD ENDE DEORURO', 'SISTEMA POR DEFECTO', 'ÍTEMS', 'NETO 87% (Bs.)', '100% CORP. (Bs.)', 'TOPE ASIGNADO', '% EMPRESA'];
+  const hr3 = ws3.getRow(2);
+  h3.forEach((txt, i) => {
+    const c = hr3.getCell(i + 1);
+    c.value = txt;
+    c.font = { name: 'Tahoma', bold: true, size: 9, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF001E47' } };
+  });
+
+  workspace.unidades
+    .map((u) => {
+      const uList = items.filter((i) => i.unitCode === u.code);
+      return {
+        u,
+        count: uList.length,
+        neto: round2(uList.reduce((a, b) => a + b.totalNeto87, 0)),
+        bruto: round2(uList.reduce((a, b) => a + b.totalBruto100, 0)),
+        tope: Number(workspace.topesPorUnidad[u.code] || 0),
+      };
+    })
+    .sort((a, b) => b.bruto - a.bruto)
+    .forEach((row, idx) => {
+      const r = ws3.getRow(3 + idx);
+      r.getCell(1).value = idx + 1;
+      r.getCell(2).value = row.u.macroArea;
+      r.getCell(3).value = `${row.u.name} (${row.u.code})`;
+      r.getCell(4).value = row.u.defaultSistema;
+      r.getCell(5).value = row.count;
+      r.getCell(6).value = row.neto;
+      r.getCell(6).numFmt = CURRENCY_FMT;
+      r.getCell(7).value = row.bruto;
+      r.getCell(7).numFmt = CURRENCY_FMT;
+      r.getCell(8).value = row.tope;
+      r.getCell(8).numFmt = CURRENCY_FMT;
+      r.getCell(9).value = grandBruto > 0 ? round2((row.bruto / grandBruto) * 100) / 100 : 0;
+      r.getCell(9).numFmt = '0.00%';
+      for (let col = 1; col <= 9; col++) r.getCell(col).font = { name: 'Tahoma', size: 9 };
+    });
+
+  const out = await wb.xlsx.writeBuffer();
+  triggerDownloadBlob(out, `ESTADISTICAS_PPTO_${workspace.fiscalYear}_ENDE_DEORURO.xlsx`);
+}
