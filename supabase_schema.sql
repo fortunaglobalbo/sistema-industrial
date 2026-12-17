@@ -424,3 +424,23 @@ CREATE POLICY "Permitir todo a todos en secretaria_documents" ON public.secretar
 
 
 
+
+-- 27. Módulo de Presupuesto de Gastos Corporativo (gastos_ppto_workspaces)
+CREATE TABLE IF NOT EXISTS public.gastos_ppto_workspaces (
+    id TEXT PRIMARY KEY,
+    fiscal_year INTEGER NOT NULL DEFAULT 2027,
+    version_name TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'En Elaboración',
+    tax_mode TEXT NOT NULL DEFAULT 'NETO_87_A_100' CHECK (tax_mode IN ('NETO_87_A_100', 'FACTURADO_100')),
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(payload) = 'object'),
+    updated_by TEXT NOT NULL DEFAULT 'Presupuestos ENDE DEORURO',
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT timezone('utc'::text, now()),
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT timezone('utc'::text, now())
+);
+
+CREATE INDEX IF NOT EXISTS idx_gastos_ppto_year ON public.gastos_ppto_workspaces(fiscal_year DESC, updated_at DESC);
+
+ALTER TABLE public.gastos_ppto_workspaces ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Permitir todo a todos en gastos_ppto_workspaces" ON public.gastos_ppto_workspaces;
+CREATE POLICY "Permitir todo a todos en gastos_ppto_workspaces"
+    ON public.gastos_ppto_workspaces FOR ALL USING (true) WITH CHECK (true);

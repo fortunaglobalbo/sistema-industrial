@@ -1,0 +1,2321 @@
+'use client';
+
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  Calculator,
+  FileSpreadsheet,
+  Plus,
+  Search,
+  Edit2,
+  Trash2,
+  Copy,
+  CheckCircle2,
+  AlertTriangle,
+  Building2,
+  Layers,
+  Settings2,
+  Upload,
+  Download,
+  RefreshCw,
+  Printer,
+  Calendar,
+  TrendingUp,
+  FolderKanban,
+  X,
+  Check,
+  Sparkles,
+} from 'lucide-react';
+import Swal from 'sweetalert2';
+import {
+  getInitialGastosData,
+  loadGastosWorkspaceById,
+  saveGastosWorkspace,
+  deleteGastosWorkspaceVersion,
+} from '@/app/actions/gastos';
+import {
+  GASTOS_MACRO_AREAS,
+  GASTOS_MONTHS,
+  GASTOS_TAHOMA_FONT,
+  GastosAccountPartida,
+  GastosBudgetItem,
+  GastosComputedItem,
+  GastosCostCenter,
+  GastosItemStatus,
+  GastosMacroArea,
+  GastosMonthKey,
+  GastosMonthlySchedule,
+  GastosWorkspace,
+  GastosWorkspaceSummaryMeta,
+  assignSingleMonth,
+  buildConsolidatedCorporacionMatrix,
+  computeBudgetItem,
+  createDefaultGastosWorkspace,
+  distributeEqually12Months,
+  distributeQuarterly,
+  emptyMonthlySchedule,
+  formatBs,
+  resolveCostCenter,
+  round2,
+} from '@/lib/gastosTypes';
+import {
+  downloadAreaUnitExcel,
+  downloadCorporacionConsolidatedExcel,
+  parseImportedGastosExcel,
+} from '@/lib/gastosExcel';
+
+const LOCAL_BACKUP_KEY = 'ende_deoruro_gastos_ws_backup_v1';
+
+type ActiveTab = 'items' | 'corporacion' | 'unidades' | 'catalogos';
+
+interface ModuloGastosProps {
+  homeSignal?: number;
+}
+
+export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
+  const [workspace, setWorkspace] = useState<GastosWorkspace>(() =>
+    createDefaultGastosWorkspace()
+  );
+  const [versions, setVersions] = useState<GastosWorkspaceSummaryMeta[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [cloudSynced, setCloudSynced] = useState(true);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('items');
+
+  // Filtros en Pestaña 1 (Planilla por Área)
+  const [filterMacro, setFilterMacro] = useState<GastosMacroArea | 'ALL'>('ALL');
+  const [filterUnit, setFilterUnit] = useState<string>('ALL');
+  const [filterCuenta, setFilterCuenta] = useState<string>('ALL');
+  const [onlyAlerts, setOnlyAlerts] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+
+  // Filtros en Pestaña 2 (Consolidado Corporación)
+  const [consolSystemFilter, setConsolSystemFilter] = useState<string>('ALL');
+  const [consolSearch, setConsolSearch] = useState('');
+
+  // Modal de creación / edición de ítem presupuestario
+  const [showItemModal, setShowItemModal] = useState(false);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [formMacroArea, setFormMacroArea] = useState<GastosMacroArea>('ADM');
+  const [formUnitCode, setFormUnitCode] = useState<string>('TI');
+  const [formSistema, setFormSistema] = useState<string>('SISTEMA ORURO URBANO');
+  const [formCnt, setFormCnt] = useState<string>('33400');
+  const [formSolicitante, setFormSolicitante] = useState<string>('');
+  const [formProceso, setFormProceso] = useState<GastosBudgetItem['proceso']>('NUEVO');
+  const [formDescripcion, setFormDescripcion] = useState<string>('');
+  const [formItem, setFormItem] = useState<string>('');
+  const [formCantidad, setFormCantidad] = useState<string>('1');
+  const [formPrecio, setFormPrecio] = useState<string>('0');
+  const [formMeses, setFormMeses] = useState<GastosMonthlySchedule>(emptyMonthlySchedule);
+  const [formSingleMonth, setFormSingleMonth] = useState<GastosMonthKey>('mar');
+  const [formJustificacion, setFormJustificacion] = useState<string>('');
+  const [formStatus, setFormStatus] = useState<GastosItemStatus>('Validado');
+
+  // Formularios rápidos para agregar nuevo Centro CCO o nueva Partida en Pestaña 4
+  const [newCenterSistema, setNewCenterSistema] = useState('');
+  const [newCenterArea, setNewCenterArea] = useState<GastosMacroArea>('OP');
+  const [newCenterCco, setNewCenterCco] = useState('');
+  const [newCenterNombre, setNewCenterNombre] = useState('');
+
+  const [newPartidaCnt, setNewPartidaCnt] = useState('');
+  const [newPartidaCuenta, setNewPartidaCuenta] = useState('');
+  const [newPartidaGrp, setNewPartidaGrp] = useState('54');
+  const [newPartidaGrupo, setNewPartidaGrupo] = useState(
+    'MATERIALES, REPUESTOS, COMBUSTIBLES Y LUBRICANTES'
+  );
+
+  const excelImportRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    void initializeData();
+  }, []);
+
+  useEffect(() => {
+    if (homeSignal > 0) {
+      setActiveTab('items');
+      setShowItemModal(false);
+      setFilterMacro('ALL');
+      setFilterUnit('ALL');
+      setFilterCuenta('ALL');
+      setOnlyAlerts(false);
+      setSearchTerm('');
+    }
+  }, [homeSignal]);
+
+  const initializeData = async () => {
+    setLoading(true);
+    try {
+      let preferredId: string | undefined;
+      try {
+        const savedBackup = localStorage.getItem(LOCAL_BACKUP_KEY);
+        if (savedBackup) {
+          const parsed = JSON.parse(savedBackup) as Partial<GastosWorkspace>;
+          if (parsed?.id) preferredId = parsed.id;
+        }
+      } catch {
+        // Ignorar error de lectura local
+      }
+
+      const res = await getInitialGastosData(preferredId);
+      setWorkspace(res.workspace);
+      setVersions(res.versions);
+      setCloudSynced(res.cloudSynced);
+      try {
+        localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(res.workspace));
+      } catch {
+        // Ignorar almacenamiento lleno
+      }
+    } catch {
+      try {
+        const raw = localStorage.getItem(LOCAL_BACKUP_KEY);
+        if (raw) {
+          setWorkspace(JSON.parse(raw) as GastosWorkspace);
+        }
+      } catch {
+        // Mantener default
+      }
+      setCloudSynced(false);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const persistWorkspaceUpdate = async (nextWs: GastosWorkspace) => {
+    setWorkspace(nextWs);
+    try {
+      localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(nextWs));
+    } catch {
+      // Ignorar cuota local
+    }
+
+    setSaving(true);
+    try {
+      const res = await saveGastosWorkspace(nextWs);
+      setSaving(false);
+      setCloudSynced(res.cloudSynced);
+      if (res.versions.length > 0) {
+        setVersions(res.versions);
+      }
+    } catch {
+      setSaving(false);
+      setCloudSynced(false);
+    }
+  };
+
+  // =========================================================================
+  // MOTOR DE CÁLCULO REACTIVO EN TIEMPO REAL
+  // =========================================================================
+  const computedItems = useMemo<GastosComputedItem[]>(
+    () => workspace.items.map((it) => computeBudgetItem(it, workspace)),
+    [workspace]
+  );
+
+  const consolidatedMatrix = useMemo(
+    () => buildConsolidatedCorporacionMatrix(computedItems),
+    [computedItems]
+  );
+
+  const unitSummaries = useMemo(() => {
+    return workspace.unidades.map((u) => {
+      const uItems = computedItems.filter((it) => it.unitCode === u.code);
+      const totalNeto87 = round2(uItems.reduce((a, b) => a + b.totalNeto87, 0));
+      const totalBruto100 = round2(uItems.reduce((a, b) => a + b.totalBruto100, 0));
+      const tope = Number(workspace.topesPorUnidad[u.code] || 0);
+      const comparedAmount =
+        workspace.taxMode === 'NETO_87_A_100' ? totalNeto87 : totalBruto100;
+      const exceedsTope = tope > 0 && comparedAmount > tope + 0.05;
+      const pctTope = tope > 0 ? Math.min(999, Math.round((comparedAmount / tope) * 100)) : 0;
+
+      return {
+        unit: u,
+        itemsCount: uItems.length,
+        totalNeto87,
+        totalBruto100,
+        tope,
+        exceedsTope,
+        pctTope,
+      };
+    });
+  }, [workspace.unidades, workspace.topesPorUnidad, workspace.taxMode, computedItems]);
+
+  const globalStats = useMemo(() => {
+    const totalNeto87 = round2(computedItems.reduce((a, b) => a + b.totalNeto87, 0));
+    const totalBruto100 = round2(computedItems.reduce((a, b) => a + b.totalBruto100, 0));
+    const admNeto = round2(
+      computedItems.filter((i) => i.macroArea === 'ADM').reduce((a, b) => a + b.totalNeto87, 0)
+    );
+    const comNeto = round2(
+      computedItems.filter((i) => i.macroArea === 'COM').reduce((a, b) => a + b.totalNeto87, 0)
+    );
+    const opNeto = round2(
+      computedItems.filter((i) => i.macroArea === 'OP').reduce((a, b) => a + b.totalNeto87, 0)
+    );
+    const unalignedCount = computedItems.filter((i) => !i.isCuadrado).length;
+    const exceededUnitsCount = unitSummaries.filter((u) => u.exceedsTope).length;
+    const activeUnitsCount = unitSummaries.filter((u) => u.itemsCount > 0).length;
+
+    return {
+      totalNeto87,
+      totalBruto100,
+      admNeto,
+      comNeto,
+      opNeto,
+      unalignedCount,
+      exceededUnitsCount,
+      activeUnitsCount,
+    };
+  }, [computedItems, unitSummaries]);
+
+  const filteredItems = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    return computedItems.filter((it) => {
+      if (filterMacro !== 'ALL' && it.macroArea !== filterMacro) return false;
+      if (filterUnit !== 'ALL' && it.unitCode !== filterUnit) return false;
+      if (filterCuenta !== 'ALL' && it.cnt !== filterCuenta) return false;
+      if (onlyAlerts) {
+        const unitEx = unitSummaries.find((u) => u.unit.code === it.unitCode)?.exceedsTope;
+        if (it.isCuadrado && !unitEx) return false;
+      }
+      if (q) {
+        const hay = [
+          it.codigoCorporacion,
+          it.cco,
+          it.sistema,
+          it.unitCode,
+          it.unitName,
+          it.cnt,
+          it.cuentaNombre,
+          it.grupoNombre,
+          it.descripcion,
+          it.item,
+          it.solicitante,
+          it.justificacion,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [computedItems, filterMacro, filterUnit, filterCuenta, onlyAlerts, searchTerm, unitSummaries]);
+
+  const filteredConsolidated = useMemo(() => {
+    const q = consolSearch.trim().toLowerCase();
+    return consolidatedMatrix.filter((row) => {
+      if (consolSystemFilter !== 'ALL' && row.sistema !== consolSystemFilter) return false;
+      if (q) {
+        const hay = [
+          row.sistema,
+          row.cco,
+          row.centroNombre,
+          row.grupoNombre,
+          row.cuentaNombre,
+          row.codigoCorporacion,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [consolidatedMatrix, consolSystemFilter, consolSearch]);
+
+  const uniqueSistemas = useMemo(
+    () => Array.from(new Set(workspace.centros.map((c) => c.sistema))),
+    [workspace.centros]
+  );
+
+  // =========================================================================
+  // GESTIÓN DE VERSIONES / ESCENARIOS (ACTUALIZACIONES Y REFORMULADOS)
+  // =========================================================================
+  const handleSwitchVersion = async (versionId: string) => {
+    if (versionId === workspace.id) return;
+    setLoading(true);
+    const res = await loadGastosWorkspaceById(versionId);
+    setLoading(false);
+    if (res.workspace) {
+      setWorkspace(res.workspace);
+      try {
+        localStorage.setItem(LOCAL_BACKUP_KEY, JSON.stringify(res.workspace));
+      } catch {
+        // Ignorar
+      }
+    } else {
+      Swal.fire({ icon: 'error', title: 'Error', text: res.error || 'No se pudo cargar la versión.' });
+    }
+  };
+
+  const handleCreateNewVersion = async () => {
+    const { value: formValues } = await Swal.fire({
+      title: 'Nueva Versión / Actualización de Presupuesto',
+      html: `
+        <div style="text-align:left;font-size:13px;font-family:Tahoma,sans-serif">
+          <label style="font-weight:bold;display:block;margin-bottom:4px">Año / Gestión Presupuestaria:</label>
+          <input id="swal-year" type="number" value="${workspace.fiscalYear}" class="swal2-input" style="margin:0 0 12px 0;width:100%;height:38px;font-size:14px" />
+          <label style="font-weight:bold;display:block;margin-bottom:4px">Nombre de la Versión:</label>
+          <input id="swal-name" type="text" placeholder="Ej. PPTO 2027 · Actualización 2 / Reformulado" value="PPTO ${workspace.fiscalYear} · Actualización ${versions.length + 1}" class="swal2-input" style="margin:0 0 12px 0;width:100%;height:38px;font-size:14px" />
+          <label style="display:flex;align-items:center;gap:8px;margin-top:6px;cursor:pointer">
+            <input id="swal-clone" type="checkbox" checked />
+            <span>Copiar todos los gastos actuales como base para actualizar</span>
+          </label>
+        </div>
+      `,
+      focusConfirm: false,
+      showCancelButton: true,
+      confirmButtonColor: '#002f6c',
+      confirmButtonText: 'Crear Versión',
+      cancelButtonText: 'Cancelar',
+      preConfirm: () => {
+        const y = Number((document.getElementById('swal-year') as HTMLInputElement)?.value || 2027);
+        const n = (document.getElementById('swal-name') as HTMLInputElement)?.value?.trim();
+        const clone = Boolean((document.getElementById('swal-clone') as HTMLInputElement)?.checked);
+        if (!n) {
+          Swal.showValidationMessage('Escribe un nombre para identificar esta versión.');
+          return null;
+        }
+        return { year: y, name: n, clone };
+      },
+    });
+
+    if (!formValues) return;
+
+    const newId = `ppto-${formValues.year}-${Date.now().toString(36)}`;
+    const nextWs: GastosWorkspace = formValues.clone
+      ? {
+          ...workspace,
+          id: newId,
+          fiscalYear: formValues.year,
+          versionName: formValues.name,
+          status: 'En Elaboración',
+          updatedAt: new Date().toISOString(),
+        }
+      : {
+          ...createDefaultGastosWorkspace(newId, formValues.year, formValues.name, false),
+          partidas: workspace.partidas,
+          centros: workspace.centros,
+          unidades: workspace.unidades,
+          topesPorUnidad: workspace.topesPorUnidad,
+        };
+
+    await persistWorkspaceUpdate(nextWs);
+    Swal.fire({
+      icon: 'success',
+      title: 'Versión creada',
+      text: `Trabajando ahora en: ${nextWs.versionName}`,
+      timer: 1600,
+      showConfirmButton: false,
+    });
+  };
+
+  const handleDeleteCurrentVersion = async () => {
+    if (versions.length <= 1) {
+      Swal.fire({
+        icon: 'info',
+        title: 'Versión única',
+        text: 'Puedes vaciar los ítems con "Limpiar Ítems" o crear una nueva versión antes de eliminar esta.',
+      });
+      return;
+    }
+
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: `¿Eliminar "${workspace.versionName}"?`,
+      text: 'Las demás versiones guardadas no se verán afectadas.',
+      showCancelButton: true,
+      confirmButtonColor: '#dc2626',
+      confirmButtonText: 'Sí, eliminar versión',
+      cancelButtonText: 'Cancelar',
+    });
+    if (!confirm.isConfirmed) return;
+
+    const delRes = await deleteGastosWorkspaceVersion(workspace.id);
+    if (delRes.versions.length > 0) {
+      await handleSwitchVersion(delRes.versions[0].id);
+      setVersions(delRes.versions);
+    }
+  };
+
+  // =========================================================================
+  // MODAL DE CREACIÓN / EDICIÓN DE GASTO (CON CÁLCULO MENSUAL INTELIGENTE)
+  // =========================================================================
+  const openNewItemModal = (presetUnitCode?: string, presetMacro?: GastosMacroArea) => {
+    setEditingItemId(null);
+    const chosenUnit =
+      (presetUnitCode && workspace.unidades.find((u) => u.code === presetUnitCode)) ||
+      (filterUnit !== 'ALL' && workspace.unidades.find((u) => u.code === filterUnit)) ||
+      (presetMacro && workspace.unidades.find((u) => u.macroArea === presetMacro)) ||
+      (filterMacro !== 'ALL' && workspace.unidades.find((u) => u.macroArea === filterMacro)) ||
+      workspace.unidades[0];
+
+    const macro = chosenUnit?.macroArea || presetMacro || 'ADM';
+    const firstPartida =
+      (filterCuenta !== 'ALL' && workspace.partidas.find((p) => p.cnt === filterCuenta)) ||
+      workspace.partidas.find((p) => p.areas.includes(macro)) ||
+      workspace.partidas[0];
+
+    setFormMacroArea(macro);
+    setFormUnitCode(chosenUnit?.code || 'SAF');
+    setFormSistema(chosenUnit?.defaultSistema || 'SISTEMA ORURO URBANO');
+    setFormCnt(firstPartida.cnt);
+    setFormSolicitante(chosenUnit?.name.toUpperCase() || '');
+    setFormProceso('NUEVO');
+    setFormDescripcion('');
+    setFormItem('');
+    setFormCantidad('1');
+    setFormPrecio('0');
+    setFormMeses(emptyMonthlySchedule());
+    setFormJustificacion('');
+    setFormStatus('Validado');
+    setShowItemModal(true);
+  };
+
+  const openEditItemModal = (item: GastosComputedItem) => {
+    setEditingItemId(item.id);
+    setFormMacroArea(item.macroArea);
+    setFormUnitCode(item.unitCode);
+    setFormSistema(item.sistema);
+    setFormCnt(item.cnt);
+    setFormSolicitante(item.solicitante);
+    setFormProceso(item.proceso);
+    setFormDescripcion(item.descripcion);
+    setFormItem(item.item);
+    setFormCantidad(String(item.cantidad));
+    setFormPrecio(String(item.precioUnitario));
+    setFormMeses({ ...item.meses });
+    setFormJustificacion(item.justificacion);
+    setFormStatus(item.status);
+    setShowItemModal(true);
+  };
+
+  const handleUnitChangeInForm = (nextUnitCode: string) => {
+    setFormUnitCode(nextUnitCode);
+    const found = workspace.unidades.find((u) => u.code === nextUnitCode);
+    if (found) {
+      setFormMacroArea(found.macroArea);
+      setFormSistema(found.defaultSistema);
+      setFormSolicitante(found.name.toUpperCase());
+      const curPartida = workspace.partidas.find((p) => p.cnt === formCnt);
+      if (curPartida && !curPartida.areas.includes(found.macroArea)) {
+        const validPt = workspace.partidas.find((p) => p.areas.includes(found.macroArea));
+        if (validPt) setFormCnt(validPt.cnt);
+      }
+    }
+  };
+
+  const formQtyNum = Number(formCantidad) || 0;
+  const formPriceNum = Number(formPrecio) || 0;
+  const formExpectedTotal = round2(formQtyNum * formPriceNum);
+  const formMonthsSum = useMemo(
+    () =>
+      round2(
+        GASTOS_MONTHS.reduce((acc, m) => acc + (Number(formMeses[m.key]) || 0), 0)
+      ),
+    [formMeses]
+  );
+  const formDiff = round2(formExpectedTotal - formMonthsSum);
+
+  const formLiveCodePreview = useMemo(() => {
+    const c = resolveCostCenter(workspace.centros, formSistema, formMacroArea);
+    const p = workspace.partidas.find((pt) => pt.cnt === formCnt);
+    return {
+      cco: c.cco,
+      centroNombre: c.centroNombre,
+      grp: p?.grp || '57',
+      grupoNombre: p?.grupo || 'SERVICIOS GENERALES',
+      cuentaNombre: p?.cuenta || '',
+      codigo12: `${c.cco}${p?.grp || '57'}${formCnt}`,
+    };
+  }, [workspace.centros, workspace.partidas, formSistema, formMacroArea, formCnt]);
+
+  const handleSaveItemForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formDescripcion.trim()) {
+      Swal.fire({
+        icon: 'warning',
+        title: 'Falta la descripción',
+        text: 'Escribe la descripción del gasto o requerimiento.',
+      });
+      return;
+    }
+    if (formExpectedTotal <= 0) {
+      Swal.fire({
+        icon: 'warning',
+        title: 'Monto en cero',
+        text: 'Ingresa una Cantidad y Precio Unitario mayores a 0.',
+      });
+      return;
+    }
+
+    let finalMeses = { ...formMeses };
+    // Si todavía dejó los 12 meses en 0, asignar automáticamente al mes seleccionado o prorratear
+    if (formMonthsSum === 0 && formExpectedTotal > 0) {
+      finalMeses = assignSingleMonth(formExpectedTotal, formSingleMonth);
+    } else if (Math.abs(formExpectedTotal - formMonthsSum) > 0.05) {
+      const ask = await Swal.fire({
+        icon: 'question',
+        title: 'Diferencia en programación mensual',
+        html: `El total (<b>Bs. ${formatBs(formExpectedTotal)}</b>) y la suma de Enero a Diciembre (<b>Bs. ${formatBs(
+          formMonthsSum
+        )}</b>) tienen una diferencia de <b>Bs. ${formatBs(formDiff)}</b>.<br/><br/>¿Deseas ajustar automáticamente el saldo en <b>${
+          GASTOS_MONTHS.find((m) => m.key === formSingleMonth)?.label
+        }</b> para que cuadre al 100%?`,
+        showDenyButton: true,
+        showCancelButton: true,
+        confirmButtonColor: '#002f6c',
+        confirmButtonText: 'Sí, cuadrar automáticamente',
+        denyButtonText: 'Guardar tal como está',
+        cancelButtonText: 'Volver a revisar',
+      });
+      if (ask.isDismissed) return;
+      if (ask.isConfirmed) {
+        finalMeses[formSingleMonth] = round2(
+          Math.max(0, (Number(finalMeses[formSingleMonth]) || 0) + formDiff)
+        );
+      }
+    }
+
+    const newItem: GastosBudgetItem = {
+      id: editingItemId || `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      macroArea: formMacroArea,
+      sistema: formSistema,
+      unitCode: formUnitCode,
+      cnt: formCnt,
+      solicitante: formSolicitante.trim().toUpperCase(),
+      proceso: formProceso,
+      descripcion: formDescripcion.trim(),
+      item: formItem.trim() || formDescripcion.trim(),
+      cantidad: formQtyNum,
+      precioUnitario: formPriceNum,
+      meses: finalMeses,
+      justificacion: formJustificacion.trim(),
+      status: formStatus,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextItems = editingItemId
+      ? workspace.items.map((it) => (it.id === editingItemId ? newItem : it))
+      : [newItem, ...workspace.items];
+
+    setShowItemModal(false);
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: nextItems,
+    });
+  };
+
+  const handleDuplicateItem = async (item: GastosComputedItem) => {
+    const copy: GastosBudgetItem = {
+      id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      macroArea: item.macroArea,
+      sistema: item.sistema,
+      unitCode: item.unitCode,
+      cnt: item.cnt,
+      solicitante: item.solicitante,
+      proceso: item.proceso,
+      descripcion: `${item.descripcion} (Copia)`,
+      item: item.item,
+      cantidad: item.cantidad,
+      precioUnitario: item.precioUnitario,
+      meses: { ...item.meses },
+      justificacion: item.justificacion,
+      status: 'Borrador',
+      updatedAt: new Date().toISOString(),
+    };
+
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: [copy, ...workspace.items],
+    });
+  };
+
+  const handleDeleteItem = async (item: GastosComputedItem) => {
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: '¿Eliminar este gasto?',
+      text: `${item.unitName} · ${item.descripcion} (Bs. ${formatBs(item.totalCantidadPrecio)})`,
+      showCancelButton: true,
+      confirmButtonColor: '#dc2626',
+      confirmButtonText: 'Eliminar',
+      cancelButtonText: 'Cancelar',
+    });
+    if (!confirm.isConfirmed) return;
+
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: workspace.items.filter((i) => i.id !== item.id),
+    });
+  };
+
+  const handleClearAllItems = async () => {
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: '¿Vaciar todos los gastos de esta versión?',
+      text: `Se limpiarán los ${workspace.items.length} ítems de "${workspace.versionName}" manteniendo los catálogos de ENDE DEORURO.`,
+      showCancelButton: true,
+      confirmButtonColor: '#dc2626',
+      confirmButtonText: 'Sí, dejar en blanco',
+      cancelButtonText: 'Cancelar',
+    });
+    if (!confirm.isConfirmed) return;
+
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: [],
+    });
+  };
+
+  const handleQuickStatusItem = async (id: string, nextStatus: GastosItemStatus) => {
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: workspace.items.map((it) =>
+        it.id === id ? { ...it, status: nextStatus, updatedAt: new Date().toISOString() } : it
+      ),
+    });
+  };
+
+  const handleImportExcelFile = async (file: File) => {
+    try {
+      const defaultMacro = filterMacro !== 'ALL' ? filterMacro : 'ADM';
+      const defaultUnit = filterUnit !== 'ALL' ? filterUnit : 'SAF';
+      const { imported, warnings } = await parseImportedGastosExcel(
+        file,
+        workspace,
+        defaultMacro,
+        defaultUnit
+      );
+
+      if (imported.length === 0) {
+        Swal.fire({
+          icon: 'warning',
+          title: 'Sin filas importables',
+          text: warnings.join('\n') || 'Revisa que el Excel tenga columnas Descripción, Cantidad y P/Unit.',
+        });
+        return;
+      }
+
+      const modeAsk = await Swal.fire({
+        icon: 'question',
+        title: `Se detectaron ${imported.length} gasto(s) en el Excel`,
+        text: '¿Deseas sumarlos a la planilla actual o reemplazar los ítems existentes?',
+        showDenyButton: true,
+        showCancelButton: true,
+        confirmButtonColor: '#002f6c',
+        confirmButtonText: `Agregar (${imported.length}) a lo actual`,
+        denyButtonText: 'Reemplazar planilla actual',
+        cancelButtonText: 'Cancelar',
+      });
+
+      if (modeAsk.isDismissed) return;
+
+      const nextItems = modeAsk.isConfirmed ? [...imported, ...workspace.items] : imported;
+      await persistWorkspaceUpdate({
+        ...workspace,
+        items: nextItems,
+      });
+
+      Swal.fire({
+        icon: 'success',
+        title: 'Importación completada',
+        text: `Se cargaron ${imported.length} requerimiento(s) y se recalcularon todos los consolidados.`,
+        timer: 2000,
+        showConfirmButton: false,
+      });
+    } catch (err) {
+      Swal.fire({
+        icon: 'error',
+        title: 'Error al leer el archivo Excel',
+        text: err instanceof Error ? err.message : 'Verifica que sea un archivo .xlsx válido.',
+      });
+    }
+  };
+
+  const summarizeActiveMonths = (meses: GastosMonthlySchedule): string => {
+    const active = GASTOS_MONTHS.filter((m) => (Number(meses[m.key]) || 0) > 0);
+    if (active.length === 0) return 'Sin programar';
+    if (active.length === 12) {
+      const vals = active.map((m) => meses[m.key]);
+      const allSimilar = Math.max(...vals) - Math.min(...vals) < 1;
+      if (allSimilar) return `12 meses (Bs. ${formatBs(vals[0])}/mes)`;
+      return '12 meses programados';
+    }
+    if (active.length <= 3) {
+      return active.map((m) => `${m.shortLabel}: ${formatBs(meses[m.key])}`).join(' · ');
+    }
+    return `${active.length} meses (${active.map((m) => m.shortLabel).join(', ')})`;
+  };
+
+  if (loading) {
+    return (
+      <div
+        className="bg-white rounded-3xl border border-slate-200 p-12 text-center space-y-3 shadow-sm"
+        style={{ fontFamily: GASTOS_TAHOMA_FONT }}
+      >
+        <div className="animate-spin rounded-full h-10 w-10 border-4 border-[#002f6c] border-t-amber-400 mx-auto" />
+        <p className="text-sm font-bold text-[#002f6c]">
+          Cargando Presupuesto de Gastos ENDE DEORURO S.A....
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5" style={{ fontFamily: GASTOS_TAHOMA_FONT }}>
+      <input
+        ref={excelImportRef}
+        type="file"
+        accept=".xlsx"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleImportExcelFile(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* =================================================================== */}
+      {/* BARRA SUPERIOR DE VERSIÓN, SINCRONIZACIÓN Y DESCARGA CORPORACIÓN    */}
+      {/* =================================================================== */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3.5 flex flex-wrap items-center justify-between gap-3 print:hidden">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1.5 bg-slate-100 border border-slate-300 rounded-xl px-2.5 py-1.5">
+            <FolderKanban className="w-4 h-4 text-[#002f6c] shrink-0" />
+            <select
+              value={workspace.id}
+              onChange={(e) => void handleSwitchVersion(e.target.value)}
+              className="bg-transparent text-xs font-bold text-[#001e47] focus:outline-none cursor-pointer pr-2"
+              title="Cambiar versión o escenario presupuestario"
+            >
+              {versions.length === 0 ? (
+                <option value={workspace.id}>{workspace.versionName}</option>
+              ) : (
+                versions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.versionName} ({v.itemsCount} ítems)
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleCreateNewVersion()}
+            className="flex items-center gap-1.5 bg-blue-50 hover:bg-blue-100 text-[#002f6c] border border-blue-200 px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer"
+            title="Crear nueva actualización o reformulado copiando o iniciando desde cero"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Nueva Versión / Reformulado</span>
+          </button>
+
+          <select
+            value={workspace.status}
+            onChange={(e) =>
+              void persistWorkspaceUpdate({
+                ...workspace,
+                status: e.target.value as GastosWorkspace['status'],
+              })
+            }
+            className={`px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+              workspace.status === 'Cerrado para Corporación'
+                ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                : workspace.status === 'Revisión con Áreas'
+                ? 'bg-amber-50 text-amber-900 border-amber-300'
+                : 'bg-sky-50 text-sky-900 border-sky-300'
+            }`}
+          >
+            <option value="En Elaboración">Estado: En Elaboración</option>
+            <option value="Revisión con Áreas">Estado: Revisión con Áreas</option>
+            <option value="Cerrado para Corporación">Estado: Cerrado para Corporación</option>
+          </select>
+
+          <span
+            className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-1 rounded-full border ${
+              saving
+                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                : cloudSynced
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-slate-100 text-slate-700 border-slate-300'
+            }`}
+          >
+            {saving ? (
+              <>
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                <span>Guardando...</span>
+              </>
+            ) : cloudSynced ? (
+              <>
+                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                <span>Sincronizado en Nube</span>
+              </>
+            ) : (
+              <span>Respaldo Local Activo</span>
+            )}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => excelImportRef.current?.click()}
+            className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer"
+            title="Importar ítems desde una planilla Excel enviada por un área"
+          >
+            <Upload className="w-3.5 h-3.5 text-[#002f6c]" />
+            <span>Importar Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void downloadCorporacionConsolidatedExcel(workspace)}
+            className="flex items-center gap-2 bg-gradient-to-r from-emerald-700 to-emerald-800 hover:from-emerald-600 hover:to-emerald-700 text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-md border border-emerald-500/40 transition cursor-pointer"
+            title="Descargar libro oficial de 5 hojas (PARTIDAS, ADM, COM, OP y PPTO SIST GAST) listo para ENDE Corporación"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-amber-300" />
+            <span>Descargar Excel Corporación (5 Hojas)</span>
+          </button>
+        </div>
+      </div>
+
+      {/* =================================================================== */}
+      {/* TARJETAS EJECUTIVAS DE CÁLCULO EN VIVO                              */}
+      {/* =================================================================== */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 print:hidden">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase text-slate-500">
+              Total Neto Programado (87%)
+            </span>
+            <Calculator className="w-4 h-4 text-[#002f6c]" />
+          </div>
+          <p className="text-xl font-bold text-slate-900 mt-1">
+            Bs. {formatBs(globalStats.totalNeto87)}
+          </p>
+          <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-[10px] font-bold mt-2 pt-2 border-t border-slate-100">
+            <span className="text-purple-800">ADM: {formatBs(globalStats.admNeto)}</span>
+            <span className="text-emerald-800">COM: {formatBs(globalStats.comNeto)}</span>
+            <span className="text-blue-800">OP: {formatBs(globalStats.opNeto)}</span>
+          </div>
+        </div>
+
+        <div className="bg-gradient-to-br from-[#001e47] to-[#003876] text-white rounded-2xl border border-amber-400/50 p-4 shadow-md">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase text-amber-300">
+              100% Total PPTO Corporación
+            </span>
+            <TrendingUp className="w-4 h-4 text-amber-300" />
+          </div>
+          <p className="text-xl font-bold text-white mt-1">
+            Bs. {formatBs(globalStats.totalBruto100)}
+          </p>
+          <p className="text-[10px] text-blue-200 mt-2 pt-2 border-t border-white/15">
+            Fórmula oficial Corporación: SUMA(ENE:DIC) / 0.87
+          </p>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase text-slate-500">
+              Cobertura ENDE DEORURO
+            </span>
+            <Building2 className="w-4 h-4 text-emerald-700" />
+          </div>
+          <p className="text-xl font-bold text-slate-900 mt-1">
+            {computedItems.length} requerimiento(s)
+          </p>
+          <p className="text-[10px] font-semibold text-slate-500 mt-2 pt-2 border-t border-slate-100">
+            {globalStats.activeUnitsCount} de {workspace.unidades.length} unidades con gastos ·{' '}
+            {consolidatedMatrix.length} partidas consolidadas
+          </p>
+        </div>
+
+        <div
+          className={`rounded-2xl border p-4 shadow-sm ${
+            globalStats.unalignedCount > 0 || globalStats.exceededUnitsCount > 0
+              ? 'bg-red-50 border-red-300'
+              : 'bg-emerald-50/70 border-emerald-300'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span
+              className={`text-[11px] font-bold uppercase ${
+                globalStats.unalignedCount > 0 || globalStats.exceededUnitsCount > 0
+                  ? 'text-red-800'
+                  : 'text-emerald-800'
+              }`}
+            >
+              Validación de Cálculos y Topes
+            </span>
+            {globalStats.unalignedCount > 0 || globalStats.exceededUnitsCount > 0 ? (
+              <AlertTriangle className="w-4 h-4 text-red-600" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+            )}
+          </div>
+          {globalStats.unalignedCount === 0 && globalStats.exceededUnitsCount === 0 ? (
+            <>
+              <p className="text-sm font-bold text-emerald-950 mt-1.5">
+                100% Cuadrado sin alertas
+              </p>
+              <p className="text-[10px] text-emerald-800 mt-2 pt-2 border-t border-emerald-200/70">
+                Cant × P.Unit = Suma Ene–Dic y dentro de topes
+              </p>
+            </>
+          ) : (
+            <>
+              <p className="text-sm font-bold text-red-900 mt-1">
+                {globalStats.unalignedCount} descuadre(s) · {globalStats.exceededUnitsCount} tope(s)
+                excedido(s)
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('items');
+                  setOnlyAlerts(true);
+                }}
+                className="mt-2 text-[11px] font-bold text-red-800 underline cursor-pointer"
+              >
+                Ver ítems observados →
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* =================================================================== */}
+      {/* PESTAÑAS PRINCIPALES DEL MÓDULO (4 VISTAS CONECTADAS)               */}
+      {/* =================================================================== */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-1.5 shadow-sm flex flex-wrap items-center justify-between gap-2 print:hidden">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('items')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+              activeTab === 'items'
+                ? 'bg-[#002f6c] text-white shadow-sm border border-amber-400/60'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Layers className={`w-4 h-4 ${activeTab === 'items' ? 'text-amber-300' : 'text-[#002f6c]'}`} />
+            <span>1. Planilla por Área (ADM / COM / OP)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('corporacion')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+              activeTab === 'corporacion'
+                ? 'bg-[#002f6c] text-white shadow-sm border border-amber-400/60'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <TrendingUp
+              className={`w-4 h-4 ${activeTab === 'corporacion' ? 'text-amber-300' : 'text-emerald-700'}`}
+            />
+            <span>2. Consolidado Corporación (PPTO SIST GAST)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('unidades')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+              activeTab === 'unidades'
+                ? 'bg-[#002f6c] text-white shadow-sm border border-amber-400/60'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Building2
+              className={`w-4 h-4 ${activeTab === 'unidades' ? 'text-amber-300' : 'text-purple-700'}`}
+            />
+            <span>3. Unidades y Topes (Mandar a Áreas)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('catalogos')}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
+              activeTab === 'catalogos'
+                ? 'bg-[#002f6c] text-white shadow-sm border border-amber-400/60'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Settings2
+              className={`w-4 h-4 ${activeTab === 'catalogos' ? 'text-amber-300' : 'text-slate-600'}`}
+            />
+            <span>4. Catálogos CCO y Partidas</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => openNewItemModal()}
+          className="flex items-center gap-1.5 bg-gradient-to-r from-[#003876] to-[#002f6c] hover:from-[#004b93] hover:to-[#003876] text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-md border border-amber-400/60 cursor-pointer"
+        >
+          <Plus className="w-4 h-4 text-amber-300" />
+          <span>Nuevo Gasto / Ítem</span>
+        </button>
+      </div>
+
+      {/* =================================================================== */}
+      {/* VISTA 1: PLANILLA OPERATIVA POR ÁREA (ADM / COM / OP)               */}
+      {/* =================================================================== */}
+      {activeTab === 'items' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3 print:hidden">
+            {/* Botones rápidos de Macro-Área */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterMacro('ALL');
+                    setFilterUnit('ALL');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    filterMacro === 'ALL'
+                      ? 'bg-[#001e47] text-white border-[#001e47]'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Todas ({computedItems.length})
+                </button>
+                {(['ADM', 'COM', 'OP'] as GastosMacroArea[]).map((mKey) => {
+                  const meta = GASTOS_MACRO_AREAS[mKey];
+                  const cnt = computedItems.filter((i) => i.macroArea === mKey).length;
+                  return (
+                    <button
+                      key={mKey}
+                      type="button"
+                      onClick={() => {
+                        setFilterMacro(mKey);
+                        setFilterUnit('ALL');
+                      }}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                        filterMacro === mKey
+                          ? 'bg-[#002f6c] text-white border-amber-400 shadow-sm'
+                          : `${meta.badgeClass} hover:opacity-90`
+                      }`}
+                    >
+                      {meta.shortLabel} ({cnt})
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => setOnlyAlerts(!onlyAlerts)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    onlyAlerts
+                      ? 'bg-red-600 text-white border-red-700'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Solo Alertas ({globalStats.unalignedCount})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {(filterUnit !== 'ALL' || filterMacro !== 'ALL') && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void downloadAreaUnitExcel(workspace, {
+                        unitCode: filterUnit !== 'ALL' ? filterUnit : undefined,
+                        macroArea: filterMacro !== 'ALL' ? filterMacro : undefined,
+                      })
+                    }
+                    className="flex items-center gap-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-300 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
+                    title="Descargar Excel solo del área seleccionada para enviarlo a revisión"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>
+                      Descargar Excel{' '}
+                      {filterUnit !== 'ALL'
+                        ? `Unidad ${filterUnit}`
+                        : GASTOS_MACRO_AREAS[filterMacro as GastosMacroArea].id}
+                    </span>
+                  </button>
+                )}
+
+                {workspace.items.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleClearAllItems()}
+                    className="text-[11px] font-bold text-red-600 hover:text-red-800 px-2.5 py-1.5 rounded-xl hover:bg-red-50 cursor-pointer"
+                  >
+                    Limpiar Ítems
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Filtros por Unidad, Partida y Buscador */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <select
+                value={filterUnit}
+                onChange={(e) => setFilterUnit(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-800 focus:outline-none focus:border-[#002f6c]"
+              >
+                <option value="ALL">Todas las Unidades de ENDE DEORURO</option>
+                {workspace.unidades
+                  .filter((u) => filterMacro === 'ALL' || u.macroArea === filterMacro)
+                  .map((u) => (
+                    <option key={u.code} value={u.code}>
+                      [{u.macroArea}] {u.name} ({u.code})
+                    </option>
+                  ))}
+              </select>
+
+              <select
+                value={filterCuenta}
+                onChange={(e) => setFilterCuenta(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-800 focus:outline-none focus:border-[#002f6c]"
+              >
+                <option value="ALL">Todas las Partidas / Cuentas (33)</option>
+                {workspace.partidas
+                  .filter((p) => filterMacro === 'ALL' || p.areas.includes(filterMacro))
+                  .map((p) => (
+                    <option key={p.cnt} value={p.cnt}>
+                      {p.cnt} · {p.cuenta} (Grp {p.grp})
+                    </option>
+                  ))}
+              </select>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Buscar por código 12 dígitos, ítem, cuenta, área..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:border-[#002f6c]"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Tabla de Ítems Presupuestarios */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            {filteredItems.length === 0 ? (
+              <div className="p-12 text-center space-y-3">
+                <Calculator className="w-10 h-10 text-slate-300 mx-auto" />
+                <p className="text-sm font-bold text-slate-700">
+                  No hay requerimientos de gasto en este filtro.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openNewItemModal()}
+                  className="inline-flex items-center gap-2 bg-[#002f6c] text-white px-4 py-2.5 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  <Plus className="w-4 h-4 text-amber-300" />
+                  <span>Registrar Primer Gasto</span>
+                </button>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#001e47] text-white uppercase text-[10.5px] border-b-2 border-amber-400">
+                      <th className="py-3 px-3">Área / Unidad / Código</th>
+                      <th className="py-3 px-3">Partida Presupuestaria</th>
+                      <th className="py-3 px-3">Descripción e Ítem</th>
+                      <th className="py-3 px-3 text-right">Cant. × P/Unit.</th>
+                      <th className="py-3 px-3">Programación Ene–Dic</th>
+                      <th className="py-3 px-3 text-right">100% Corp.</th>
+                      <th className="py-3 px-3 text-center">Estado / Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {filteredItems.map((it) => (
+                      <tr key={it.id} className="hover:bg-blue-50/40 transition align-top">
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                GASTOS_MACRO_AREAS[it.macroArea].badgeClass
+                              }`}
+                            >
+                              {it.macroArea}
+                            </span>
+                            <span className="font-bold text-[#002f6c]">{it.unitCode}</span>
+                          </div>
+                          <p className="text-[11px] font-semibold text-slate-700 mt-0.5 truncate max-w-[180px]">
+                            {it.unitName}
+                          </p>
+                          <p className="text-[10px] text-slate-500">{it.sistema}</p>
+                          <span
+                            className="inline-block mt-1 font-mono text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-300 px-1.5 py-0.5 rounded"
+                            title="Código Corporativo automático: CCO + GRP + CNT"
+                          >
+                            {it.codigoCorporacion}
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-3 max-w-[210px]">
+                          <div className="font-bold text-slate-900 leading-snug">
+                            {it.cuentaNombre}
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-semibold mt-0.5">
+                            Cuenta <span className="text-[#002f6c] font-bold">{it.cnt}</span> · Grupo{' '}
+                            <span className="font-bold">{it.grp}</span>
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">{it.grupoNombre}</div>
+                        </td>
+
+                        <td className="py-3 px-3 max-w-[290px]">
+                          <div className="font-bold text-slate-900 leading-snug">
+                            {it.descripcion}
+                          </div>
+                          <div className="text-[11px] text-slate-600 mt-0.5">
+                            <span className="font-semibold text-slate-500">Ítem:</span> {it.item}
+                          </div>
+                          {it.justificacion && (
+                            <div className="text-[10px] text-slate-500 italic mt-1 line-clamp-2">
+                              “{it.justificacion}”
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <div className="font-bold text-slate-900 text-xs">
+                            Bs. {formatBs(it.totalCantidadPrecio)}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            {it.cantidad} × Bs. {formatBs(it.precioUnitario)}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 max-w-[220px]">
+                          <div className="text-[11px] font-semibold text-slate-800">
+                            {summarizeActiveMonths(it.meses)}
+                          </div>
+                          {it.isCuadrado ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 mt-1">
+                              <Check className="w-3 h-3" />
+                              Cuadrado: Bs. {formatBs(it.totalProgramadoAnual)}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-700 bg-red-100 px-2 py-0.5 rounded-md mt-1">
+                              <AlertTriangle className="w-3 h-3" />
+                              Dif: Bs. {formatBs(it.diferenciaCuadre)}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          <div className="font-bold text-[#002f6c] text-xs">
+                            Bs. {formatBs(it.totalBruto100)}
+                          </div>
+                          <div className="text-[10px] text-slate-500">
+                            Neto 87%: {formatBs(it.totalNeto87)}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
+                          <select
+                            value={it.status}
+                            onChange={(e) =>
+                              void handleQuickStatusItem(it.id, e.target.value as GastosItemStatus)
+                            }
+                            className={`text-[10.5px] font-bold px-2 py-1 rounded-lg border mb-1.5 cursor-pointer ${
+                              it.status === 'Aprobado Corporación'
+                                ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                                : it.status === 'Validado'
+                                ? 'bg-blue-50 text-blue-900 border-blue-300'
+                                : it.status === 'Enviado a Área'
+                                ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                : 'bg-slate-100 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            <option value="Borrador">Borrador</option>
+                            <option value="Enviado a Área">Enviado a Área</option>
+                            <option value="Validado">Validado</option>
+                            <option value="Aprobado Corporación">Aprobado Corp.</option>
+                          </select>
+
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditItemModal(it)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-100 text-[#002f6c] cursor-pointer"
+                              title="Editar gasto y distribución mensual"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDuplicateItem(it)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-amber-800 cursor-pointer"
+                              title="Duplicar gasto"
+                            >
+                              <Copy className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteItem(it)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-red-700 cursor-pointer"
+                              title="Eliminar gasto"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-900 text-white font-bold text-xs">
+                      <td colSpan={3} className="py-3 px-3">
+                        SUBTOTAL FILTRADO ({filteredItems.length} requerimiento(s))
+                      </td>
+                      <td className="py-3 px-3 text-right">
+                        Bs.{' '}
+                        {formatBs(
+                          round2(filteredItems.reduce((a, b) => a + b.totalCantidadPrecio, 0))
+                        )}
+                      </td>
+                      <td className="py-3 px-3">
+                        Neto 87%: Bs.{' '}
+                        {formatBs(round2(filteredItems.reduce((a, b) => a + b.totalNeto87, 0)))}
+                      </td>
+                      <td className="py-3 px-3 text-right text-amber-300">
+                        Bs.{' '}
+                        {formatBs(round2(filteredItems.reduce((a, b) => a + b.totalBruto100, 0)))}
+                      </td>
+                      <td />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* VISTA 2: CONSOLIDADO OFICIAL ENDE CORPORACIÓN (PPTO SIST GAST)      */}
+      {/* =================================================================== */}
+      {activeTab === 'corporacion' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 print:hidden">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={consolSystemFilter}
+                onChange={(e) => setConsolSystemFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-[#001e47]"
+              >
+                <option value="ALL">Todos los Sistemas Eléctricos ENDE DEORURO</option>
+                {uniqueSistemas.map((sys) => (
+                  <option key={sys} value={sys}>
+                    {sys}
+                  </option>
+                ))}
+              </select>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={consolSearch}
+                  onChange={(e) => setConsolSearch(e.target.value)}
+                  placeholder="Filtrar CCO, código o partida..."
+                  className="pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold w-64"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Imprimir Consolidado</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadCorporacionConsolidatedExcel(workspace)}
+                className="flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-sm cursor-pointer"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-amber-300" />
+                <span>Exportar Libro 5 Hojas (.xlsx)</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden p-4 print:shadow-none print:border-none print:p-0">
+            <div className="flex items-center justify-between border-b-2 border-[#001e47] pb-3 mb-4">
+              <div className="flex items-center gap-3">
+                <img
+                  src="/logo_ende_deoruro.png"
+                  alt="ENDE DEORURO"
+                  className="h-10 w-auto object-contain"
+                />
+                <div>
+                  <h2 className="text-sm sm:text-base font-bold text-[#001e47] uppercase">
+                    ENDE DEORURO S.A. · PPTO SIST GAST {workspace.fiscalYear} (CONSOLIDADO CORPORACIÓN)
+                  </h2>
+                  <p className="text-[11px] font-semibold text-slate-600">
+                    {workspace.versionName} · Agrupación automática por Centro de Costo (CCO), Grupo y
+                    Partida · Columna final 100% = SUMA(ENE:DIC) / 0.87
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {filteredConsolidated.length === 0 ? (
+              <p className="text-center text-xs font-bold text-slate-500 py-8">
+                No hay partidas consolidadas para mostrar.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-[10.5px]">
+                  <thead>
+                    <tr className="bg-[#001e47] text-white uppercase">
+                      <th className="p-2 border border-slate-700 text-left">CCO</th>
+                      <th className="p-2 border border-slate-700 text-left">Centro de Costo</th>
+                      <th className="p-2 border border-slate-700 text-left">Concepto / Cuenta</th>
+                      <th className="p-2 border border-slate-700 text-center">Código Corp.</th>
+                      {GASTOS_MONTHS.map((m) => (
+                        <th key={m.key} className="p-2 border border-slate-700 text-right">
+                          {m.shortLabel}
+                        </th>
+                      ))}
+                      <th className="p-2 border border-slate-700 text-right bg-slate-800">
+                        Neto 87%
+                      </th>
+                      <th className="p-2 border border-slate-700 text-right bg-amber-500 text-[#001e47]">
+                        100% PPTO {workspace.fiscalYear}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {filteredConsolidated.map((row) => (
+                      <tr key={row.key} className="hover:bg-blue-50/40">
+                        <td className="p-2 border border-slate-200 font-bold text-[#002f6c]">
+                          {row.cco}
+                        </td>
+                        <td className="p-2 border border-slate-200 font-semibold text-slate-800">
+                          {row.centroNombre}
+                        </td>
+                        <td className="p-2 border border-slate-200">
+                          <div className="font-bold text-slate-900">{row.cuentaNombre}</div>
+                          <div className="text-[9.5px] text-slate-500">{row.grupoNombre}</div>
+                        </td>
+                        <td className="p-2 border border-slate-200 text-center font-mono font-bold">
+                          {row.codigoCorporacion}
+                        </td>
+                        {GASTOS_MONTHS.map((m) => (
+                          <td
+                            key={m.key}
+                            className={`p-2 border border-slate-200 text-right ${
+                              row.mesesNeto87[m.key] > 0
+                                ? 'font-semibold text-slate-900'
+                                : 'text-slate-300'
+                            }`}
+                          >
+                            {row.mesesNeto87[m.key] > 0 ? formatBs(row.mesesNeto87[m.key]) : '-'}
+                          </td>
+                        ))}
+                        <td className="p-2 border border-slate-200 text-right font-bold bg-slate-50">
+                          {formatBs(row.totalNeto87)}
+                        </td>
+                        <td className="p-2 border border-slate-200 text-right font-bold bg-amber-50 text-[#001e47]">
+                          {formatBs(row.totalBruto100)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-[#001e47] text-white font-bold">
+                      <td colSpan={4} className="p-2.5 border border-slate-700">
+                        TOTAL GENERAL CONSOLIDADO ENDE DEORURO S.A.
+                      </td>
+                      {GASTOS_MONTHS.map((m) => {
+                        const mTot = round2(
+                          filteredConsolidated.reduce((a, b) => a + b.mesesNeto87[m.key], 0)
+                        );
+                        return (
+                          <td key={m.key} className="p-2 border border-slate-700 text-right">
+                            {mTot > 0 ? formatBs(mTot) : '0.00'}
+                          </td>
+                        );
+                      })}
+                      <td className="p-2.5 border border-slate-700 text-right">
+                        {formatBs(
+                          round2(filteredConsolidated.reduce((a, b) => a + b.totalNeto87, 0))
+                        )}
+                      </td>
+                      <td className="p-2.5 border border-slate-700 text-right text-amber-300">
+                        {formatBs(
+                          round2(filteredConsolidated.reduce((a, b) => a + b.totalBruto100, 0))
+                        )}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* VISTA 3: UNIDADES DE ENDE DEORURO, TOPES Y PLANILLAS POR ÁREA       */}
+      {/* =================================================================== */}
+      {activeTab === 'unidades' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#001e47]">
+                Control por Unidades de ENDE DEORURO · Topes y Envío de Planillas a Cada Área
+              </h3>
+              <p className="text-xs text-slate-600">
+                Asigna el Tope Presupuestario por unidad y descarga en 1 clic el Excel individual de
+                cualquier área para enviarlo a validación.
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#001e47] text-white uppercase text-[10.5px]">
+                  <th className="py-3 px-4">Macro-Área</th>
+                  <th className="py-3 px-4">Unidad Organizacional</th>
+                  <th className="py-3 px-4 text-center">Ítems</th>
+                  <th className="py-3 px-4 text-right">Neto 87% (Bs.)</th>
+                  <th className="py-3 px-4 text-right">100% Corp. (Bs.)</th>
+                  <th className="py-3 px-4 text-right">Tope Presupuestario (Bs.)</th>
+                  <th className="py-3 px-4">Ejecución vs. Tope</th>
+                  <th className="py-3 px-4 text-center">Acciones para el Área</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {unitSummaries.map(({ unit, itemsCount, totalNeto87, totalBruto100, tope, exceedsTope, pctTope }) => (
+                  <tr key={unit.code} className="hover:bg-blue-50/30">
+                    <td className="py-2.5 px-4">
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                          GASTOS_MACRO_AREAS[unit.macroArea].badgeClass
+                        }`}
+                      >
+                        {unit.macroArea}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-4">
+                      <div className="font-bold text-slate-900">
+                        {unit.name}{' '}
+                        <span className="text-[10px] text-[#002f6c]">({unit.code})</span>
+                      </div>
+                      <div className="text-[10px] text-slate-500">{unit.defaultSistema}</div>
+                    </td>
+                    <td className="py-2.5 px-4 text-center font-bold">{itemsCount}</td>
+                    <td className="py-2.5 px-4 text-right font-semibold">
+                      {formatBs(totalNeto87)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-bold text-[#002f6c]">
+                      {formatBs(totalBruto100)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right">
+                      <input
+                        type="number"
+                        min={0}
+                        step="100"
+                        value={tope || ''}
+                        placeholder="Sin tope"
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          void persistWorkspaceUpdate({
+                            ...workspace,
+                            topesPorUnidad: {
+                              ...workspace.topesPorUnidad,
+                              [unit.code]: val,
+                            },
+                          });
+                        }}
+                        className="w-28 text-right px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold focus:outline-none focus:border-[#002f6c]"
+                      />
+                    </td>
+                    <td className="py-2.5 px-4 min-w-[150px]">
+                      {tope <= 0 ? (
+                        <span className="text-[10px] text-slate-400">Sin tope fijado</span>
+                      ) : (
+                        <div>
+                          <div className="flex justify-between text-[10px] font-bold mb-1">
+                            <span className={exceedsTope ? 'text-red-700' : 'text-emerald-800'}>
+                              {pctTope}%
+                            </span>
+                            {exceedsTope && (
+                              <span className="text-red-700 font-bold">¡Tope excedido!</span>
+                            )}
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
+                            <div
+                              className={`h-full ${exceedsTope ? 'bg-red-600' : 'bg-emerald-600'}`}
+                              style={{ width: `${Math.min(100, pctTope)}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-4 text-center whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openNewItemModal(unit.code, unit.macroArea)}
+                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#002f6c] font-bold text-[11px] border border-blue-200 cursor-pointer"
+                        >
+                          + Gasto
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void downloadAreaUnitExcel(workspace, { unitCode: unit.code })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-[11px] border border-emerald-300 cursor-pointer"
+                          title={`Descargar planilla Excel individual para ${unit.name}`}
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Excel Área</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* VISTA 4: CATÁLOGOS ENDE DEORURO (CCO Y PARTIDAS) + CONFIGURACIÓN    */}
+      {/* =================================================================== */}
+      {activeTab === 'catalogos' && (
+        <div className="space-y-5">
+          {/* Regla Tributaria 87% vs 100% y Gestión de Versión */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1 max-w-2xl">
+              <h3 className="text-sm font-bold text-[#001e47]">
+                Regla de Cálculo IVA (87% Neto vs. 100% Facturado para ENDE Corporación)
+              </h3>
+              <p className="text-xs text-slate-600">
+                En el modelo corporativo de referencia, las hojas ADM/COM/OP registran el valor neto
+                (87%) y la hoja final divide entre 0.87 para obtener el 100% presupuestario. Si algún
+                año prefieres cargar montos con factura al 100%, puedes cambiarlo aquí y todo se
+                recalcula al instante.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={workspace.taxMode}
+                onChange={(e) =>
+                  void persistWorkspaceUpdate({
+                    ...workspace,
+                    taxMode: e.target.value as GastosWorkspace['taxMode'],
+                  })
+                }
+                className="px-3.5 py-2.5 rounded-xl border-2 border-[#002f6c] bg-blue-50 text-xs font-bold text-[#001e47] cursor-pointer"
+              >
+                <option value="NETO_87_A_100">
+                  Cargar al 87% Neto → Calcular 100% Corp. (/ 0.87) [Estándar Excel]
+                </option>
+                <option value="FACTURADO_100">
+                  Cargar al 100% Facturado → Calcular 87% Neto (× 0.87)
+                </option>
+              </select>
+
+              {versions.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteCurrentVersion()}
+                  className="px-3 py-2.5 rounded-xl border border-red-300 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold cursor-pointer"
+                >
+                  Eliminar esta versión
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Catálogo de Centros de Costo (CCO) de ENDE DEORURO */}
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 bg-[#001e47] text-white border-b-2 border-amber-400">
+                <h4 className="text-xs font-bold uppercase">
+                  Centros de Costo (CCO) · Sistemas Eléctricos ENDE DEORURO ({workspace.centros.length})
+                </h4>
+                <p className="text-[10.5px] text-blue-200">
+                  Al editar cualquier código CCO de 5 dígitos se actualizan automáticamente todos los
+                  códigos de 12 dígitos.
+                </p>
+              </div>
+
+              <div className="p-3 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
+                <input
+                  type="text"
+                  placeholder="Sistema (ej. EUCALIPTUS)"
+                  value={newCenterSistema}
+                  onChange={(e) => setNewCenterSistema(e.target.value)}
+                  className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                />
+                <select
+                  value={newCenterArea}
+                  onChange={(e) => setNewCenterArea(e.target.value as GastosMacroArea)}
+                  className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
+                >
+                  <option value="ADM">ADM</option>
+                  <option value="COM">COM</option>
+                  <option value="OP">OP</option>
+                </select>
+                <input
+                  type="text"
+                  maxLength={6}
+                  placeholder="CCO (61831)"
+                  value={newCenterCco}
+                  onChange={(e) => setNewCenterCco(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newCenterSistema.trim() || !newCenterCco.trim()) return;
+                    const sysUp = newCenterSistema.trim().toUpperCase();
+                    const nextCenter: GastosCostCenter = {
+                      id: `cc-${Date.now()}`,
+                      sistema: sysUp,
+                      macroArea: newCenterArea,
+                      cco: newCenterCco.trim(),
+                      centroNombre:
+                        newCenterNombre.trim().toUpperCase() || `${newCenterArea} ${sysUp}`,
+                    };
+                    setNewCenterSistema('');
+                    setNewCenterCco('');
+                    setNewCenterNombre('');
+                    void persistWorkspaceUpdate({
+                      ...workspace,
+                      centros: [...workspace.centros, nextCenter],
+                    });
+                  }}
+                  className="bg-[#002f6c] hover:bg-[#003876] text-white font-bold rounded-lg px-3 py-1.5 cursor-pointer"
+                >
+                  + Agregar
+                </button>
+              </div>
+
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-200 text-xs">
+                {workspace.centros.map((c) => (
+                  <div key={c.id} className="p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                            GASTOS_MACRO_AREAS[c.macroArea].badgeClass
+                          }`}
+                        >
+                          {c.macroArea}
+                        </span>
+                        <span className="font-bold text-slate-900 truncate">{c.sistema}</span>
+                      </div>
+                      <input
+                        type="text"
+                        value={c.centroNombre}
+                        onChange={(e) => {
+                          const val = e.target.value.toUpperCase();
+                          void persistWorkspaceUpdate({
+                            ...workspace,
+                            centros: workspace.centros.map((x) =>
+                              x.id === c.id ? { ...x, centroNombre: val } : x
+                            ),
+                          });
+                        }}
+                        className="w-full text-[11px] text-slate-600 bg-transparent border-b border-transparent focus:border-blue-400 focus:outline-none mt-0.5"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      maxLength={6}
+                      value={c.cco}
+                      onChange={(e) => {
+                        const val = e.target.value.trim();
+                        void persistWorkspaceUpdate({
+                          ...workspace,
+                          centros: workspace.centros.map((x) =>
+                            x.id === c.id ? { ...x, cco: val } : x
+                          ),
+                        });
+                      }}
+                      className="w-20 text-center font-mono font-bold px-2 py-1 rounded-lg border border-slate-300 bg-amber-50/50 text-[#001e47]"
+                      title="Código CCO editable"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Catálogo de Partidas / Cuentas Corporativas */}
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 bg-[#001e47] text-white border-b-2 border-amber-400">
+                <h4 className="text-xs font-bold uppercase">
+                  Partidas y Cuentas Corporativas ({workspace.partidas.length} Cuentas Oficiales)
+                </h4>
+                <p className="text-[10.5px] text-blue-200">
+                  Grupos 52, 54, 55, 57, 59 y 61 del clasificador presupuestario de ENDE Corporación.
+                </p>
+              </div>
+
+              <div className="p-3 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
+                <input
+                  type="text"
+                  maxLength={6}
+                  placeholder="CNT (39950)"
+                  value={newPartidaCnt}
+                  onChange={(e) => setNewPartidaCnt(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono font-bold"
+                />
+                <input
+                  type="text"
+                  placeholder="Nombre de Cuenta"
+                  value={newPartidaCuenta}
+                  onChange={(e) => setNewPartidaCuenta(e.target.value)}
+                  className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold"
+                />
+                <select
+                  value={newPartidaGrp}
+                  onChange={(e) => {
+                    const g = e.target.value;
+                    setNewPartidaGrp(g);
+                    const mapGrp: Record<string, string> = {
+                      '52': 'CONTRATACION DE SERVICIOS',
+                      '54': 'MATERIALES, REPUESTOS, COMBUSTIBLES Y LUBRICANTES',
+                      '55': 'OTROS GASTOS ASOCIADOS AL PERSONAL',
+                      '57': 'SERVICIOS GENERALES',
+                      '59': 'TRIBUTOS Y APORTES',
+                      '61': 'OTROS GASTOS - AJUSTES',
+                    };
+                    if (mapGrp[g]) setNewPartidaGrupo(mapGrp[g]);
+                  }}
+                  className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
+                >
+                  <option value="52">Grp 52</option>
+                  <option value="54">Grp 54</option>
+                  <option value="55">Grp 55</option>
+                  <option value="57">Grp 57</option>
+                  <option value="59">Grp 59</option>
+                  <option value="61">Grp 61</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newPartidaCnt.trim() || !newPartidaCuenta.trim()) return;
+                    const nextPt: GastosAccountPartida = {
+                      cnt: newPartidaCnt.trim(),
+                      cuenta: newPartidaCuenta.trim().toUpperCase(),
+                      grp: newPartidaGrp,
+                      grupo: newPartidaGrupo,
+                      areas: ['ADM', 'COM', 'OP'],
+                    };
+                    setNewPartidaCnt('');
+                    setNewPartidaCuenta('');
+                    void persistWorkspaceUpdate({
+                      ...workspace,
+                      partidas: [
+                        ...workspace.partidas.filter((p) => p.cnt !== nextPt.cnt),
+                        nextPt,
+                      ].sort((a, b) => a.cuenta.localeCompare(b.cuenta)),
+                    });
+                  }}
+                  className="bg-[#002f6c] hover:bg-[#003876] text-white font-bold rounded-lg px-3 py-1.5 cursor-pointer"
+                >
+                  + Cuenta
+                </button>
+              </div>
+
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-200 text-xs">
+                {workspace.partidas.map((pt) => (
+                  <div key={pt.cnt} className="p-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-900">
+                        <span className="font-mono text-[#002f6c] mr-1.5">{pt.cnt}</span>
+                        {pt.cuenta}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500">
+                        Grupo {pt.grp}: {pt.grupo}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {pt.areas.map((a) => (
+                        <span
+                          key={a}
+                          className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded border ${
+                            GASTOS_MACRO_AREAS[a].badgeClass
+                          }`}
+                        >
+                          {a}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* MODAL GUIADO DE REGISTRO / EDICIÓN DE GASTO E ÍTEM MENSUAL          */}
+      {/* =================================================================== */}
+      {showItemModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 overflow-y-auto print:hidden">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-4xl w-full overflow-hidden my-auto">
+            <div className="bg-[#001e47] text-white px-6 py-4 flex items-center justify-between border-b-2 border-amber-400">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold uppercase flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-300" />
+                  <span>
+                    {editingItemId
+                      ? 'Editar Requerimiento de Gasto'
+                      : 'Registrar Nuevo Gasto por Área · ENDE DEORURO'}
+                  </span>
+                </h3>
+                <p className="text-[11px] text-blue-200 mt-0.5">
+                  Código Corporación automático:{' '}
+                  <span className="font-mono font-bold text-amber-300">
+                    {formLiveCodePreview.codigo12}
+                  </span>{' '}
+                  ({formLiveCodePreview.centroNombre} · Grp {formLiveCodePreview.grp})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowItemModal(false)}
+                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSaveItemForm(e)} className="p-5 sm:p-6 space-y-5 max-h-[82vh] overflow-y-auto">
+              {/* Bloque 1: Área, Unidad, Sistema y Partida */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    1. Unidad / Área ENDE DEORURO *
+                  </label>
+                  <select
+                    value={formUnitCode}
+                    onChange={(e) => handleUnitChangeInForm(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-900"
+                  >
+                    {workspace.unidades.map((u) => (
+                      <option key={u.code} value={u.code}>
+                        [{u.macroArea}] {u.name} ({u.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    2. Sistema / Centro (CCO {formLiveCodePreview.cco}) *
+                  </label>
+                  <select
+                    value={formSistema}
+                    onChange={(e) => setFormSistema(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-900"
+                  >
+                    {uniqueSistemas.map((sys) => (
+                      <option key={sys} value={sys}>
+                        {sys}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    3. Macro-Área Planilla *
+                  </label>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['ADM', 'COM', 'OP'] as GastosMacroArea[]).map((mKey) => (
+                      <button
+                        key={mKey}
+                        type="button"
+                        onClick={() => setFormMacroArea(mKey)}
+                        className={`py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                          formMacroArea === mKey
+                            ? 'bg-[#002f6c] text-white border-amber-400'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {mKey}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    4. Partida / Cuenta Presupuestaria (CNT) *
+                  </label>
+                  <select
+                    value={formCnt}
+                    onChange={(e) => setFormCnt(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-amber-50/40 text-xs font-bold text-[#001e47]"
+                  >
+                    {workspace.partidas.map((pt) => (
+                      <option key={pt.cnt} value={pt.cnt}>
+                        {pt.cnt} · {pt.cuenta} (Grupo {pt.grp})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    Tipo de Proceso
+                  </label>
+                  <select
+                    value={formProceso}
+                    onChange={(e) =>
+                      setFormProceso(e.target.value as GastosBudgetItem['proceso'])
+                    }
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold"
+                  >
+                    <option value="NUEVO">NUEVO</option>
+                    <option value="RECURRENTE">RECURRENTE</option>
+                    <option value="CONTINUIDAD">CONTINUIDAD</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Bloque 2: Descripción, Ítem, Cantidad y Precio */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    5. Descripción de la Actividad / Requerimiento *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formDescripcion}
+                    onChange={(e) => setFormDescripcion(e.target.value)}
+                    placeholder="Ej. Mantenimiento preventivo de computadoras / Adquisición de EPP..."
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    Detalle del Ítem Específico
+                  </label>
+                  <input
+                    type="text"
+                    value={formItem}
+                    onChange={(e) => setFormItem(e.target.value)}
+                    placeholder="Ej. Baterías UPS, botines dieléctricos, servicio anual..."
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3.5 bg-blue-50/60 border border-blue-200 rounded-2xl p-3.5">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
+                    6. Cantidad *
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    required
+                    value={formCantidad}
+                    onChange={(e) => setFormCantidad(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-blue-300 bg-white text-xs font-bold text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
+                    7. Precio Unitario (Bs.) *
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    required
+                    value={formPrecio}
+                    onChange={(e) => setFormPrecio(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-blue-300 bg-white text-xs font-bold text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
+                    Total Ítem (Cant × P/Unit)
+                  </label>
+                  <div className="px-3 py-2 rounded-xl bg-white border border-blue-200 text-xs font-bold text-[#001e47]">
+                    Bs. {formatBs(formExpectedTotal)}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-amber-800 mb-1">
+                    100% PPTO Corporación
+                  </label>
+                  <div className="px-3 py-2 rounded-xl bg-[#001e47] text-amber-300 text-xs font-bold">
+                    Bs.{' '}
+                    {formatBs(
+                      workspace.taxMode === 'NETO_87_A_100'
+                        ? round2(formExpectedTotal / 0.87)
+                        : formExpectedTotal
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bloque 3: Distribución Mensual Inteligente Enero - Diciembre */}
+              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-[#002f6c]" />
+                    <span className="text-xs font-bold uppercase text-[#001e47]">
+                      8. Programación Mensual ({workspace.fiscalYear})
+                    </span>
+                    <span
+                      className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
+                        Math.abs(formDiff) <= 0.05
+                          ? 'bg-emerald-100 text-emerald-900'
+                          : 'bg-amber-100 text-amber-900'
+                      }`}
+                    >
+                      Suma Ene–Dic: Bs. {formatBs(formMonthsSum)}
+                      {Math.abs(formDiff) > 0.05 ? ` (Falta/Dif: Bs. ${formatBs(formDiff)})` : ' ✓'}
+                    </span>
+                  </div>
+
+                  {/* Botones de llenado automático en 1 clic */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setFormMeses(distributeEqually12Months(formExpectedTotal))}
+                      className="px-2.5 py-1 rounded-lg bg-[#002f6c] hover:bg-[#003876] text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      12 meses iguales
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormMeses(distributeQuarterly(formExpectedTotal))}
+                      className="px-2.5 py-1 rounded-lg bg-blue-100 hover:bg-blue-200 text-[#002f6c] text-[11px] font-bold cursor-pointer"
+                    >
+                      Trimestral
+                    </button>
+                    <div className="inline-flex items-center bg-white border border-slate-300 rounded-lg overflow-hidden">
+                      <select
+                        value={formSingleMonth}
+                        onChange={(e) => setFormSingleMonth(e.target.value as GastosMonthKey)}
+                        className="px-2 py-1 text-[11px] font-bold bg-transparent focus:outline-none"
+                      >
+                        {GASTOS_MONTHS.map((m) => (
+                          <option key={m.key} value={m.key}>
+                            {m.shortLabel}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormMeses(assignSingleMonth(formExpectedTotal, formSingleMonth))
+                        }
+                        className="px-2.5 py-1 bg-amber-400 hover:bg-amber-300 text-[#001e47] text-[11px] font-bold cursor-pointer"
+                      >
+                        Todo a este mes
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFormMeses(emptyMonthlySchedule())}
+                      className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[11px] font-bold cursor-pointer"
+                    >
+                      Limpiar
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2">
+                  {GASTOS_MONTHS.map((m) => (
+                    <div key={m.key} className="bg-white border border-slate-200 rounded-xl p-2">
+                      <label className="block text-[10px] font-bold text-slate-500 uppercase">
+                        {m.shortLabel}
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={formMeses[m.key] || ''}
+                        placeholder="0.00"
+                        onChange={(e) =>
+                          setFormMeses((prev) => ({
+                            ...prev,
+                            [m.key]: Number(e.target.value) || 0,
+                          }))
+                        }
+                        className="w-full mt-0.5 text-xs font-bold text-slate-900 focus:outline-none border-b border-transparent focus:border-[#002f6c]"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Bloque 4: Solicitante, Estado y Justificación */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    Solicitante / Responsable Área
+                  </label>
+                  <input
+                    type="text"
+                    value={formSolicitante}
+                    onChange={(e) => setFormSolicitante(e.target.value)}
+                    placeholder="Nombre o Jefatura solicitante"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    Justificación Técnica / Observaciones para Corporación
+                  </label>
+                  <input
+                    type="text"
+                    value={formJustificacion}
+                    onChange={(e) => setFormJustificacion(e.target.value)}
+                    placeholder="Motivo operativo o respaldo técnico de la partida..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowItemModal(false)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="flex items-center gap-2 bg-gradient-to-r from-[#003876] to-[#002f6c] hover:from-[#004b93] hover:to-[#003876] text-white px-6 py-2.5 rounded-xl text-xs font-bold shadow-lg border border-amber-400/60 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-amber-300" />
+                  <span>{editingItemId ? 'Guardar Cambios' : 'Registrar en Presupuesto'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

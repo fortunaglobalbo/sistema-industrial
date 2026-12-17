@@ -6,7 +6,7 @@ import DeliveryForm from '@/components/delivery/DeliveryForm';
 import ActasModule from '@/components/ActasModule';
 import { 
   Loader2, 
-  Lock, KeyRound, LogOut, History, PlusCircle, Wrench, Footprints, Flame, Droplets, FileText, HeartPulse, CalendarDays, FolderOpen
+  Lock, KeyRound, LogOut, History, PlusCircle, Wrench, Footprints, Flame, Droplets, FileText, HeartPulse, CalendarDays, FolderOpen, Calculator
 } from 'lucide-react';
 import FormularioHerramientas from '@/components/FormularioHerramientas';
 import FormularioTallasBotines from '@/components/FormularioTallasBotines';
@@ -227,6 +227,13 @@ export default function Home() {
               <span>Secretaría · Correspondencia y Archivos</span>
             </Link>
             <Link
+              href="/gastos"
+              className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-[#002f6c] to-[#004b93] hover:from-[#003876] hover:to-[#004b93] text-white font-extrabold text-xs py-2.5 px-4 rounded-xl shadow-md transition border border-amber-400/40"
+            >
+              <Calculator className="w-4 h-4 text-amber-300" />
+              <span>Presupuesto de Gastos · ENDE Corporación</span>
+            </Link>
+            <Link
               href="/registros"
               className="w-full flex items-center justify-center gap-2 bg-gradient-to-r from-[#002f6c] to-[#003876] hover:from-[#003876] hover:to-[#004b93] text-white font-extrabold text-xs py-2.5 px-4 rounded-xl shadow-md transition border border-white/10"
             >
@@ -335,6 +342,15 @@ export default function Home() {
             >
               <FolderOpen className="w-3.5 h-3.5 text-amber-300" />
               <span>Secretaría</span>
+            </Link>
+
+            <Link
+              href="/gastos"
+              className="flex items-center gap-1.5 bg-[#003876]/80 hover:bg-[#004b93] text-white font-extrabold px-3 py-2 rounded-xl shadow-md transition border border-amber-400/40 hover:border-amber-300"
+              title="Abrir Presupuesto de Gastos por Área y Consolidado Corporación"
+            >
+              <Calculator className="w-3.5 h-3.5 text-amber-300" />
+              <span>Gastos PPTO</span>
             </Link>
 
             <Link
