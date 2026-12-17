@@ -702,6 +702,228 @@ export default function GastosEstadisticasView({
           </div>
 
           {/* =============================================================== */}
+          {/* GRÁFICOS VISUALES PRINCIPALES:                                  */}
+          {/* IZQUIERDA: BARRAS COMPARATIVAS POR ÁREA (COMPRA Y EJECUCIÓN)    */}
+          {/* DERECHA: TORTA / ANILLO DE RUBROS (¿EN QUÉ SE GASTA MÁS?)       */}
+          {/* =============================================================== */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* GRÁFICO 1: BARRAS COMPARATIVAS POR ÁREA (7 COLUMNAS) */}
+            <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
+                    <BarChart3 className="w-4 h-4 text-[#002f6c]" />
+                    <span>Gráfico Comparativo por Área: Presupuesto vs. Compras Ejecutadas</span>
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Comparación visual de qué unidad pide más y cuánto ejecutó realmente.
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 text-[11px] font-bold">
+                  <span className="inline-flex items-center gap-1.5 text-[#002f6c]">
+                    <span className="w-3 h-3 rounded-sm bg-[#002f6c] inline-block" />
+                    Presupuestado
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 text-emerald-700">
+                    <span className="w-3 h-3 rounded-sm bg-emerald-500 inline-block" />
+                    Comprado Real
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-3.5 pt-1">
+                {(() => {
+                  const topAreasChart = stats.displayedAreas.slice(0, 8);
+                  const maxAreaVal = Math.max(
+                    ...topAreasChart.map((a) => Math.max(a.planned, a.executed)),
+                    1
+                  );
+                  return topAreasChart.map((area) => {
+                    const plannedPctWidth = Math.max(3, (area.planned / maxAreaVal) * 100);
+                    const execPctWidth =
+                      area.executed > 0 ? Math.max(3, (area.executed / maxAreaVal) * 100) : 0;
+
+                    return (
+                      <div
+                        key={area.code}
+                        onClick={() =>
+                          setSelectedUnitSpotlight(
+                            selectedUnitSpotlight === area.code ? 'ALL' : area.code
+                          )
+                        }
+                        className="space-y-1.5 cursor-pointer group p-2 rounded-xl hover:bg-slate-50 transition"
+                      >
+                        <div className="flex items-center justify-between text-xs gap-2">
+                          <span className="font-bold text-slate-900 truncate group-hover:text-[#002f6c]">
+                            {area.name}{' '}
+                            <span className="text-[10.5px] text-slate-500">({area.code})</span>
+                          </span>
+                          <span
+                            className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${area.execBadge.badgeClass}`}
+                          >
+                            {area.execPct}% ejecutado
+                          </span>
+                        </div>
+
+                        {/* Barra 1: Presupuestado */}
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 h-3.5 bg-slate-100 rounded-md overflow-hidden">
+                            <div
+                              className="h-full bg-[#002f6c] rounded-md transition-all"
+                              style={{ width: `${plannedPctWidth}%` }}
+                            />
+                          </div>
+                          <span className="w-28 text-right text-[10.5px] font-bold text-[#001e47] shrink-0">
+                            Bs. {formatBs(area.planned)}
+                          </span>
+                        </div>
+
+                        {/* Barra 2: Comprado / Ejecutado Real */}
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 h-3.5 bg-slate-100 rounded-md overflow-hidden">
+                            <div
+                              className={`h-full rounded-md transition-all ${
+                                area.execPct >= 75
+                                  ? 'bg-emerald-500'
+                                  : area.execPct >= 30
+                                  ? 'bg-amber-500'
+                                  : 'bg-red-500'
+                              }`}
+                              style={{ width: `${execPctWidth}%` }}
+                            />
+                          </div>
+                          <span className="w-28 text-right text-[10.5px] font-bold text-emerald-800 shrink-0">
+                            Bs. {formatBs(area.executed)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  });
+                })()}
+              </div>
+            </div>
+
+            {/* GRÁFICO 2: TORTA / ANILLO SVG DE "¿EN QUÉ SE GASTA MÁS?" (5 COLUMNAS) */}
+            <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-col justify-between space-y-4">
+              <div>
+                <h3 className="text-sm font-bold text-[#001e47] flex items-center gap-2">
+                  <PieChart className="w-4 h-4 text-amber-500" />
+                  <span>Gráfico Circular: ¿En Qué Se Gasta Más?</span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Proporción visual de los principales rubros del presupuesto.
+                </p>
+              </div>
+
+              {(() => {
+                const palette = [
+                  '#002f6c',
+                  '#f59e0b',
+                  '#059669',
+                  '#7e22ce',
+                  '#0284c7',
+                  '#dc2626',
+                  '#64748b',
+                ];
+                const top6 = stats.topPartidas.slice(0, 6);
+                const restSum = round2(
+                  stats.topPartidas.slice(6).reduce((acc, x) => acc + x.planned, 0)
+                );
+                const slices = [
+                  ...top6.map((p, idx) => ({
+                    key: p.cnt,
+                    label: p.cuenta,
+                    amount: p.planned,
+                    pct: p.pctPlanned,
+                    color: palette[idx % palette.length],
+                  })),
+                  ...(restSum > 0
+                    ? [
+                        {
+                          key: 'OTROS',
+                          label: 'Otras Partidas Menores',
+                          amount: restSum,
+                          pct:
+                            stats.grandTotal > 0
+                              ? round2((restSum / stats.grandTotal) * 100)
+                              : 0,
+                          color: palette[6],
+                        },
+                      ]
+                    : []),
+                ];
+
+                const r = 54;
+                const circ = 2 * Math.PI * r;
+                let accOffset = 0;
+
+                return (
+                  <>
+                    <div className="relative w-44 h-44 mx-auto">
+                      <svg viewBox="0 0 140 140" className="w-full h-full -rotate-90">
+                        <circle
+                          cx="70"
+                          cy="70"
+                          r={r}
+                          fill="transparent"
+                          stroke="#f1f5f9"
+                          strokeWidth="22"
+                        />
+                        {slices.map((s) => {
+                          const dash = (s.pct / 100) * circ;
+                          const node = (
+                            <circle
+                              key={s.key}
+                              cx="70"
+                              cy="70"
+                              r={r}
+                              fill="transparent"
+                              stroke={s.color}
+                              strokeWidth="22"
+                              strokeDasharray={`${dash} ${Math.max(0, circ - dash)}`}
+                              strokeDashoffset={-accOffset}
+                            />
+                          );
+                          accOffset += dash;
+                          return node;
+                        })}
+                      </svg>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3">
+                        <span className="text-[9.5px] font-bold uppercase text-slate-500">
+                          Rubro #1
+                        </span>
+                        <span className="text-sm font-bold text-[#001e47]">
+                          {slices[0]?.pct || 0}%
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {slices.map((s) => (
+                        <div
+                          key={s.key}
+                          className="flex items-center justify-between text-[11px] gap-2 bg-slate-50 px-2.5 py-1.5 rounded-lg border border-slate-200/80"
+                        >
+                          <span className="flex items-center gap-2 font-bold text-slate-800 truncate">
+                            <span
+                              className="w-3 h-3 rounded-full shrink-0"
+                              style={{ backgroundColor: s.color }}
+                            />
+                            <span className="truncate">{s.label}</span>
+                          </span>
+                          <span className="font-bold text-[#001e47] whitespace-nowrap">
+                            {s.pct}% · Bs. {formatBs(s.amount)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+
+          {/* =============================================================== */}
           {/* BLOQUE PRINCIPAL: RADIOGRAFÍA ÁREA POR ÁREA                     */}
           {/* (¿QUIÉN COMPRA MÁS, SÍ EJECUTA Y EN QUÉ GASTA CADA ÁREA?)       */}
           {/* =============================================================== */}
