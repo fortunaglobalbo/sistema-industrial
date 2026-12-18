@@ -67,7 +67,7 @@ import {
 } from '@/lib/gastosExcel';
 import GastosEstadisticasView from '@/components/GastosEstadisticasView';
 
-const LOCAL_BACKUP_KEY = 'ende_deoruro_gastos_ws_backup_v1';
+const LOCAL_BACKUP_KEY = 'ende_deoruro_gastos_ws_clean_v1';
 
 type ActiveTab = 'items' | 'corporacion' | 'estadisticas' | 'unidades' | 'catalogos';
 
@@ -171,6 +171,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
     try {
       let preferredId: string | undefined;
       try {
+        localStorage.removeItem('ende_deoruro_gastos_ws_backup_v1');
         const savedBackup = localStorage.getItem(LOCAL_BACKUP_KEY);
         if (savedBackup) {
           const parsed = JSON.parse(savedBackup) as Partial<GastosWorkspace>;

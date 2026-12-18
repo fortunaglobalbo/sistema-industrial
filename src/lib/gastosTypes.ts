@@ -894,7 +894,7 @@ export function createDefaultGastosWorkspace(
   id = 'ppto-2027-inicial',
   fiscalYear = 2027,
   versionName = 'PPTO 2027 · Formulación Inicial',
-  withSampleItems = true
+  withSampleItems = false
 ): GastosWorkspace {
   return {
     id,
@@ -905,13 +905,7 @@ export function createDefaultGastosWorkspace(
     partidas: DEFAULT_GASTOS_PARTIDAS,
     centros: DEFAULT_ENDE_DEORURO_CENTROS,
     unidades: DEFAULT_ENDE_DEORURO_UNIDADES,
-    topesPorUnidad: {
-      TI: 45000,
-      SISO: 150000,
-      MED: 60000,
-      MURB: 90000,
-      MRUR: 110000,
-    },
+    topesPorUnidad: {},
     topesPorCuenta: {},
     items: withSampleItems ? createSampleEndeDeoruroItems() : [],
     updatedAt: new Date().toISOString(),

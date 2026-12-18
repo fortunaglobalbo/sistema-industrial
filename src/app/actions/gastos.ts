@@ -13,7 +13,7 @@ import {
 } from '@/lib/gastosTypes';
 
 const CLOUD_BUCKET = 'secretaria-docs';
-const CLOUD_PREFIX = 'gastos_ppto';
+const CLOUD_PREFIX = 'gastos_ppto_clean_v1';
 const CLOUD_INDEX_PATH = `${CLOUD_PREFIX}/index_v1.json`;
 
 function workspaceStoragePath(id: string): string {
@@ -29,7 +29,7 @@ function isMissingTableError(error: { code?: string; message?: string } | null |
 }
 
 function sanitizeWorkspace(raw: Partial<GastosWorkspace> | null | undefined): GastosWorkspace {
-  const fallback = createDefaultGastosWorkspace('ppto-2027-inicial', 2027, 'PPTO 2027 · Formulación Inicial', true);
+  const fallback = createDefaultGastosWorkspace('ppto-2027-inicial', 2027, 'PPTO 2027 · Formulación Inicial', false);
   if (!raw || typeof raw !== 'object') return fallback;
 
   return {
