@@ -1678,7 +1678,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                             </td>
 
                             {/* 2. PARTIDA / CUENTA EDITABLE */}
-                            <td className="py-2.5 px-2.5 min-w-[200px] max-w-[230px]">
+                            <td className="py-2.5 px-2.5 min-w-[220px]">
                               <select
                                 value={it.cnt}
                                 onChange={(e) => {

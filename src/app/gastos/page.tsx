@@ -151,7 +151,7 @@ export default function GastosPage() {
         />
         <div className="absolute inset-0 bg-gradient-to-r from-[#001e47]/95 via-[#002f6c]/90 to-[#001530]/95 pointer-events-none" />
 
-        <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap justify-between items-center gap-3">
+        <div className="relative w-full max-w-none px-3 sm:px-5 py-3 flex flex-wrap justify-between items-center gap-3">
           <button
             type="button"
             onClick={() => setHomeSignal((n) => n + 1)}
@@ -201,7 +201,7 @@ export default function GastosPage() {
         </div>
       </header>
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <main className="w-full max-w-none px-2.5 sm:px-4 lg:px-5 py-4">
         <ModuloGastos homeSignal={homeSignal} />
       </main>
     </div>
