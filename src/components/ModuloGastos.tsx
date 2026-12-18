@@ -41,6 +41,7 @@ import {
   GastosAccountPartida,
   GastosBudgetItem,
   GastosComputedItem,
+  GastosConsolidatedRow,
   GastosCostCenter,
   GastosItemStatus,
   GastosMacroArea,
@@ -282,6 +283,270 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
         precioUnitario: safePrice,
         meses: updatedMeses,
       };
+    });
+  };
+
+  // =========================================================================
+  // EDICIÓN DIRECTA EN PESTAÑA "2. CONSOLIDADO CORPORACIÓN" (SINCRONIZADA)
+  // =========================================================================
+  const syncQtyPriceToMonths = (
+    prev: GastosBudgetItem,
+    nextMeses: GastosMonthlySchedule
+  ): GastosBudgetItem => {
+    const newAnnual = round2(
+      GASTOS_MONTHS.reduce((acc, m) => acc + (Number(nextMeses[m.key]) || 0), 0)
+    );
+    let nextQty = prev.cantidad > 0 ? prev.cantidad : 1;
+    let nextPrice = round2(newAnnual / nextQty);
+    if (Math.abs(round2(nextQty * nextPrice) - newAnnual) > 0.02) {
+      nextQty = 1;
+      nextPrice = newAnnual;
+    }
+    return {
+      ...prev,
+      cantidad: nextQty,
+      precioUnitario: nextPrice,
+      meses: nextMeses,
+      updatedAt: new Date().toISOString(),
+    };
+  };
+
+  const getMatchingItemIdsForConsolRow = (row: GastosConsolidatedRow): Set<string> => {
+    return new Set(
+      computedItems
+        .filter((it) => it.cco === row.cco && it.grp === row.grp && it.cnt === row.cnt)
+        .map((it) => it.id)
+    );
+  };
+
+  const handleConsolidatedMonthEdit = async (
+    row: GastosConsolidatedRow,
+    monthKey: GastosMonthKey,
+    nextNet87Val: number
+  ) => {
+    const cleanNet = round2(Math.max(0, nextNet87Val));
+    const targetRaw =
+      workspace.taxMode === 'NETO_87_A_100' ? cleanNet : round2(cleanNet / 0.87);
+
+    const matchIds = getMatchingItemIdsForConsolRow(row);
+    const matchingList = workspace.items.filter((it) => matchIds.has(it.id));
+    if (matchingList.length === 0) return;
+
+    const currentRawSum = round2(
+      matchingList.reduce((acc, it) => acc + (Number(it.meses[monthKey]) || 0), 0)
+    );
+
+    const updatedMap = new Map<string, GastosBudgetItem>();
+    if (matchingList.length === 1 || currentRawSum <= 0) {
+      matchingList.forEach((it, idx) => {
+        const nextValForIt = idx === 0 ? targetRaw : 0;
+        const nextMeses = { ...it.meses, [monthKey]: nextValForIt };
+        updatedMap.set(it.id, syncQtyPriceToMonths(it, nextMeses));
+      });
+    } else {
+      const factor = targetRaw / currentRawSum;
+      let acc = 0;
+      matchingList.forEach((it, idx) => {
+        const nextValForIt =
+          idx < matchingList.length - 1
+            ? round2((Number(it.meses[monthKey]) || 0) * factor)
+            : round2(Math.max(0, targetRaw - acc));
+        acc = round2(acc + nextValForIt);
+        const nextMeses = { ...it.meses, [monthKey]: nextValForIt };
+        updatedMap.set(it.id, syncQtyPriceToMonths(it, nextMeses));
+      });
+    }
+
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: workspace.items.map((it) => updatedMap.get(it.id) || it),
+    });
+  };
+
+  const handleConsolidatedTotalEdit = async (
+    row: GastosConsolidatedRow,
+    targetNet87Annual: number
+  ) => {
+    const cleanNetAnnual = round2(Math.max(0, targetNet87Annual));
+    const targetRawAnnual =
+      workspace.taxMode === 'NETO_87_A_100'
+        ? cleanNetAnnual
+        : round2(cleanNetAnnual / 0.87);
+
+    const matchIds = getMatchingItemIdsForConsolRow(row);
+    const matchingList = workspace.items.filter((it) => matchIds.has(it.id));
+    if (matchingList.length === 0) return;
+
+    const currentRawAnnual = round2(
+      matchingList.reduce(
+        (acc, it) =>
+          acc + GASTOS_MONTHS.reduce((s, m) => s + (Number(it.meses[m.key]) || 0), 0),
+        0
+      )
+    );
+
+    const updatedMap = new Map<string, GastosBudgetItem>();
+    if (currentRawAnnual <= 0) {
+      // Distribuir equitativamente en 12 meses en el primer ítem de la fila
+      matchingList.forEach((it, idx) => {
+        const nextMeses =
+          idx === 0 ? distributeEqually12Months(targetRawAnnual) : emptyMonthlySchedule();
+        updatedMap.set(it.id, syncQtyPriceToMonths(it, nextMeses));
+      });
+    } else {
+      const factor = targetRawAnnual / currentRawAnnual;
+      let globalAcc = 0;
+      const flatCells: { itemId: string; monthKey: GastosMonthKey; oldVal: number }[] = [];
+      matchingList.forEach((it) => {
+        GASTOS_MONTHS.forEach((m) => {
+          const v = Number(it.meses[m.key]) || 0;
+          if (v > 0) flatCells.push({ itemId: it.id, monthKey: m.key, oldVal: v });
+        });
+      });
+
+      const nextMesesByItem = new Map<string, GastosMonthlySchedule>();
+      matchingList.forEach((it) => nextMesesByItem.set(it.id, emptyMonthlySchedule()));
+
+      flatCells.forEach((cell, idx) => {
+        const scaled =
+          idx < flatCells.length - 1
+            ? round2(cell.oldVal * factor)
+            : round2(Math.max(0, targetRawAnnual - globalAcc));
+        globalAcc = round2(globalAcc + scaled);
+        const sched = nextMesesByItem.get(cell.itemId)!;
+        sched[cell.monthKey] = scaled;
+      });
+
+      matchingList.forEach((it) => {
+        updatedMap.set(it.id, syncQtyPriceToMonths(it, nextMesesByItem.get(it.id)!));
+      });
+    }
+
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: workspace.items.map((it) => updatedMap.get(it.id) || it),
+    });
+  };
+
+  const handleConsolidatedCenterEdit = async (
+    row: GastosConsolidatedRow,
+    changes: { cco?: string; centroNombre?: string }
+  ) => {
+    const exactIdx = workspace.centros.findIndex(
+      (c) =>
+        c.macroArea === row.macroArea &&
+        c.sistema.trim().toUpperCase() === row.sistema.trim().toUpperCase()
+    );
+
+    let nextCentros: GastosCostCenter[];
+    if (exactIdx >= 0) {
+      nextCentros = workspace.centros.map((c, idx) =>
+        idx === exactIdx
+          ? {
+              ...c,
+              ...(changes.cco ? { cco: changes.cco } : {}),
+              ...(changes.centroNombre ? { centroNombre: changes.centroNombre } : {}),
+            }
+          : c
+      );
+    } else {
+      nextCentros = [
+        ...workspace.centros,
+        {
+          id: `cc-${Date.now()}`,
+          sistema: row.sistema,
+          macroArea: row.macroArea,
+          cco: changes.cco || row.cco,
+          centroNombre: changes.centroNombre || row.centroNombre,
+        },
+      ];
+    }
+
+    await persistWorkspaceUpdate({
+      ...workspace,
+      centros: nextCentros,
+    });
+  };
+
+  const handleConsolidatedPartidaChange = async (
+    row: GastosConsolidatedRow,
+    nextCnt: string
+  ) => {
+    if (!nextCnt || nextCnt === row.cnt) return;
+    const matchIds = getMatchingItemIdsForConsolRow(row);
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: workspace.items.map((it) =>
+        matchIds.has(it.id)
+          ? { ...it, cnt: nextCnt, updatedAt: new Date().toISOString() }
+          : it
+      ),
+    });
+  };
+
+  const handleAddDirectConsolidatedRow = async () => {
+    const chosenSys =
+      consolSystemFilter !== 'ALL'
+        ? consolSystemFilter
+        : workspace.centros[0]?.sistema || 'SISTEMA ORURO URBANO';
+    const centerForSys =
+      workspace.centros.find((c) => c.sistema === chosenSys) || workspace.centros[0];
+    const macro: GastosMacroArea = centerForSys?.macroArea || 'OP';
+    const unitForMacro =
+      workspace.unidades.find((u) => u.macroArea === macro) || workspace.unidades[0];
+
+    // Elegir una partida que aún no esté en ese CCO para que aparezca de inmediato como nueva fila editable
+    const usedCnts = new Set(
+      consolidatedMatrix
+        .filter((r) => r.sistema === chosenSys && r.macroArea === macro)
+        .map((r) => r.cnt)
+    );
+    const chosenPartida =
+      workspace.partidas.find((p) => p.areas.includes(macro) && !usedCnts.has(p.cnt)) ||
+      workspace.partidas.find((p) => !usedCnts.has(p.cnt)) ||
+      workspace.partidas[0];
+
+    const newItem: GastosBudgetItem = {
+      id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      macroArea: macro,
+      sistema: chosenSys,
+      unitCode: unitForMacro?.code || 'SAF',
+      cnt: chosenPartida.cnt,
+      solicitante: unitForMacro?.name.toUpperCase() || 'PRESUPUESTOS',
+      proceso: 'NUEVO',
+      descripcion: `${chosenPartida.cuenta} - ${chosenSys}`,
+      item: chosenPartida.cuenta,
+      cantidad: 1,
+      precioUnitario: 12000,
+      meses: distributeEqually12Months(12000),
+      montoEjecutado: 0,
+      justificacion: 'Partida agregada directamente desde Consolidado Corporación.',
+      status: 'Validado',
+      updatedAt: new Date().toISOString(),
+    };
+
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: [newItem, ...workspace.items],
+    });
+  };
+
+  const handleDeleteConsolidatedRow = async (row: GastosConsolidatedRow) => {
+    const matchIds = getMatchingItemIdsForConsolRow(row);
+    const confirm = await Swal.fire({
+      icon: 'warning',
+      title: '¿Eliminar esta fila del Consolidado?',
+      text: `${row.cco} · ${row.cuentaNombre} (Bs. ${formatBs(row.totalBruto100)})`,
+      showCancelButton: true,
+      confirmButtonColor: '#dc2626',
+      confirmButtonText: 'Eliminar fila',
+      cancelButtonText: 'Cancelar',
+    });
+    if (!confirm.isConfirmed) return;
+
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: workspace.items.filter((it) => !matchIds.has(it.id)),
     });
   };
 
@@ -1852,81 +2117,145 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       )}
 
       {/* =================================================================== */}
-      {/* VISTA 2: CONSOLIDADO OFICIAL ENDE CORPORACIÓN (PPTO SIST GAST)      */}
+      {/* VISTA 2: CONSOLIDADO OFICIAL ENDE CORPORACIÓN (100% EDITABLE)       */}
       {/* =================================================================== */}
       {activeTab === 'corporacion' && (
         <div className="space-y-4">
-          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3 print:hidden">
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={consolSystemFilter}
-                onChange={(e) => setConsolSystemFilter(e.target.value)}
-                className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-[#001e47]"
-              >
-                <option value="ALL">Todos los Sistemas Eléctricos ENDE DEORURO</option>
-                {uniqueSistemas.map((sys) => (
-                  <option key={sys} value={sys}>
-                    {sys}
-                  </option>
-                ))}
-              </select>
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3 print:hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={consolSystemFilter}
+                  onChange={(e) => setConsolSystemFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-[#001e47]"
+                >
+                  <option value="ALL">Todos los Sistemas Eléctricos ENDE DEORURO</option>
+                  {uniqueSistemas.map((sys) => (
+                    <option key={sys} value={sys}>
+                      {sys}
+                    </option>
+                  ))}
+                </select>
 
-              <div className="relative">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={consolSearch}
-                  onChange={(e) => setConsolSearch(e.target.value)}
-                  placeholder="Filtrar CCO, código o partida..."
-                  className="pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold w-64"
-                />
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={consolSearch}
+                    onChange={(e) => setConsolSearch(e.target.value)}
+                    placeholder="Filtrar CCO, código o partida..."
+                    className="pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold w-64"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleAddDirectConsolidatedRow()}
+                  className="flex items-center gap-1.5 bg-[#002f6c] hover:bg-[#003876] text-white px-3.5 py-2 rounded-xl text-xs font-bold border border-amber-400/60 shadow-sm cursor-pointer"
+                  title="Agregar una nueva fila editable directamente al Consolidado Corporación"
+                >
+                  <Plus className="w-3.5 h-3.5 text-amber-300" />
+                  <span>+ Nueva Fila en Consolidado</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Imprimir Consolidado</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void downloadCorporacionConsolidatedExcel(workspace)}
+                  className="flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-sm cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-amber-300" />
+                  <span>Exportar Libro 5 Hojas (.xlsx)</span>
+                </button>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>Imprimir Consolidado</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void downloadCorporacionConsolidatedExcel(workspace)}
-                className="flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white px-4 py-2 rounded-xl text-xs font-bold shadow-sm cursor-pointer"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-amber-300" />
-                <span>Exportar Libro 5 Hojas (.xlsx)</span>
-              </button>
+            <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <Edit2 className="w-3.5 h-3.5 text-[#002f6c]" />
+              <span>
+                <b>Consolidado 100% editable:</b> puedes editar directamente los títulos, el{' '}
+                <b>CCO</b>, el <b>Centro de Costo</b>, la <b>Partida</b>, cualquiera de los{' '}
+                <b>12 meses (ENE–DIC)</b> o escribir directo en <b>Neto 87%</b> o{' '}
+                <b>100% PPTO</b> (todo se sincroniza automáticamente con las áreas y gráficos).
+              </span>
             </div>
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden p-4 print:shadow-none print:border-none print:p-0">
             <div className="flex items-center justify-between border-b-2 border-[#001e47] pb-3 mb-4">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 w-full">
                 <img
                   src="/logo_ende_deoruro.png"
                   alt="ENDE DEORURO"
-                  className="h-10 w-auto object-contain"
+                  className="h-10 w-auto object-contain shrink-0"
                 />
-                <div>
-                  <h2 className="text-sm sm:text-base font-bold text-[#001e47] uppercase">
-                    ENDE DEORURO S.A. · PPTO SIST GAST {workspace.fiscalYear} (CONSOLIDADO CORPORACIÓN)
-                  </h2>
-                  <p className="text-[11px] font-semibold text-slate-600">
-                    {workspace.versionName} · Agrupación automática por Centro de Costo (CCO), Grupo y
-                    Partida · Columna final 100% = SUMA(ENE:DIC) / 0.87
-                  </p>
+                <div className="flex-1 min-w-0">
+                  <input
+                    type="text"
+                    defaultValue={
+                      workspace.consolTitle ||
+                      `ENDE DEORURO S.A. · PPTO SIST GAST ${workspace.fiscalYear} (CONSOLIDADO CORPORACIÓN)`
+                    }
+                    key={`ctitle-${workspace.id}-${workspace.consolTitle || workspace.fiscalYear}`}
+                    onBlur={(e) => {
+                      const val = e.target.value.trim();
+                      if (val && val !== workspace.consolTitle) {
+                        void persistWorkspaceUpdate({
+                          ...workspace,
+                          consolTitle: val,
+                        });
+                      }
+                    }}
+                    className="w-full text-sm sm:text-base font-bold text-[#001e47] uppercase bg-transparent border-b border-transparent hover:border-slate-300 focus:border-[#002f6c] focus:outline-none"
+                    title="Haz clic para editar el título del Consolidado"
+                  />
+                  <input
+                    type="text"
+                    defaultValue={
+                      workspace.consolSubtitle ||
+                      `${workspace.versionName} · Agrupación automática por Centro de Costo (CCO), Grupo y Partida · Columna final 100% = SUMA(ENE:DIC) / 0.87`
+                    }
+                    key={`csub-${workspace.id}-${workspace.consolSubtitle || workspace.versionName}`}
+                    onBlur={(e) => {
+                      const val = e.target.value.trim();
+                      if (val && val !== workspace.consolSubtitle) {
+                        void persistWorkspaceUpdate({
+                          ...workspace,
+                          consolSubtitle: val,
+                        });
+                      }
+                    }}
+                    className="w-full text-[11px] font-semibold text-slate-600 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-[#002f6c] focus:outline-none mt-0.5"
+                    title="Haz clic para editar el subtítulo del Consolidado"
+                  />
                 </div>
               </div>
             </div>
 
             {filteredConsolidated.length === 0 ? (
-              <p className="text-center text-xs font-bold text-slate-500 py-8">
-                No hay partidas consolidadas para mostrar.
-              </p>
+              <div className="text-center py-10 space-y-3">
+                <p className="text-xs font-bold text-slate-500">
+                  No hay partidas consolidadas para mostrar.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleAddDirectConsolidatedRow()}
+                  className="inline-flex items-center gap-1.5 bg-[#002f6c] text-white px-4 py-2 rounded-xl text-xs font-bold cursor-pointer print:hidden"
+                >
+                  <Plus className="w-4 h-4 text-amber-300" />
+                  <span>Agregar Primera Fila al Consolidado</span>
+                </button>
+              </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-[10.5px]">
@@ -1947,41 +2276,151 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                       <th className="p-2 border border-slate-700 text-right bg-amber-500 text-[#001e47]">
                         100% PPTO {workspace.fiscalYear}
                       </th>
+                      <th className="p-2 border border-slate-700 text-center print:hidden">
+                        Acción
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
                     {filteredConsolidated.map((row) => (
                       <tr key={row.key} className="hover:bg-blue-50/40">
-                        <td className="p-2 border border-slate-200 font-bold text-[#002f6c]">
-                          {row.cco}
+                        {/* CCO EDITABLE */}
+                        <td className="p-1.5 border border-slate-200">
+                          <input
+                            type="text"
+                            maxLength={6}
+                            defaultValue={row.cco}
+                            key={`rcco-${row.key}-${row.cco}`}
+                            onBlur={(e) => {
+                              const nextCco = e.target.value.trim();
+                              if (nextCco && nextCco !== row.cco) {
+                                void handleConsolidatedCenterEdit(row, { cco: nextCco });
+                              }
+                            }}
+                            className="w-14 px-1 py-0.5 rounded border border-transparent hover:border-slate-300 focus:border-[#002f6c] bg-transparent focus:bg-white font-mono font-bold text-[#002f6c] focus:outline-none"
+                            title="Editar código CCO"
+                          />
                         </td>
-                        <td className="p-2 border border-slate-200 font-semibold text-slate-800">
-                          {row.centroNombre}
+
+                        {/* CENTRO DE COSTO EDITABLE */}
+                        <td className="p-1.5 border border-slate-200 min-w-[180px]">
+                          <input
+                            type="text"
+                            defaultValue={row.centroNombre}
+                            key={`rcnom-${row.key}-${row.centroNombre}`}
+                            onBlur={(e) => {
+                              const nextName = e.target.value.trim().toUpperCase();
+                              if (nextName && nextName !== row.centroNombre) {
+                                void handleConsolidatedCenterEdit(row, {
+                                  centroNombre: nextName,
+                                });
+                              }
+                            }}
+                            className="w-full px-1 py-0.5 rounded border border-transparent hover:border-slate-300 focus:border-[#002f6c] bg-transparent focus:bg-white font-semibold text-slate-800 focus:outline-none"
+                            title="Editar nombre del Centro de Costo"
+                          />
                         </td>
-                        <td className="p-2 border border-slate-200">
-                          <div className="font-bold text-slate-900">{row.cuentaNombre}</div>
-                          <div className="text-[9.5px] text-slate-500">{row.grupoNombre}</div>
+
+                        {/* CONCEPTO / CUENTA EDITABLE */}
+                        <td className="p-1.5 border border-slate-200 min-w-[200px]">
+                          <select
+                            value={row.cnt}
+                            onChange={(e) =>
+                              void handleConsolidatedPartidaChange(row, e.target.value)
+                            }
+                            className="w-full px-1 py-0.5 rounded border border-transparent hover:border-slate-300 focus:border-[#002f6c] bg-transparent focus:bg-white font-bold text-slate-900 focus:outline-none cursor-pointer"
+                            title="Cambiar Partida / Cuenta"
+                          >
+                            {workspace.partidas.map((pt) => (
+                              <option key={pt.cnt} value={pt.cnt}>
+                                {pt.cnt} · {pt.cuenta}
+                              </option>
+                            ))}
+                          </select>
+                          <div className="text-[9.5px] text-slate-500 px-1 truncate">
+                            Grp {row.grp} · {row.grupoNombre}
+                          </div>
                         </td>
-                        <td className="p-2 border border-slate-200 text-center font-mono font-bold">
+
+                        {/* CÓDIGO CORPORACIÓN 12 DÍGITOS AUTOMÁTICO */}
+                        <td className="p-1.5 border border-slate-200 text-center font-mono font-bold text-slate-800 whitespace-nowrap">
                           {row.codigoCorporacion}
                         </td>
+
+                        {/* 12 MESES (ENE..DIC) 100% EDITABLES EN LÍNEA */}
                         {GASTOS_MONTHS.map((m) => (
-                          <td
-                            key={m.key}
-                            className={`p-2 border border-slate-200 text-right ${
-                              row.mesesNeto87[m.key] > 0
-                                ? 'font-semibold text-slate-900'
-                                : 'text-slate-300'
-                            }`}
-                          >
-                            {row.mesesNeto87[m.key] > 0 ? formatBs(row.mesesNeto87[m.key]) : '-'}
+                          <td key={m.key} className="p-1 border border-slate-200 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              defaultValue={row.mesesNeto87[m.key] || ''}
+                              key={`cm-${row.key}-${m.key}-${row.mesesNeto87[m.key]}`}
+                              placeholder="-"
+                              onBlur={(e) => {
+                                const nextVal = round2(Math.max(0, Number(e.target.value) || 0));
+                                if (Math.abs(nextVal - row.mesesNeto87[m.key]) > 0.01) {
+                                  void handleConsolidatedMonthEdit(row, m.key, nextVal);
+                                }
+                              }}
+                              className={`w-18 text-right px-1 py-0.5 rounded border border-transparent hover:border-slate-300 focus:border-[#002f6c] bg-transparent focus:bg-white focus:outline-none ${
+                                row.mesesNeto87[m.key] > 0
+                                  ? 'font-semibold text-slate-900'
+                                  : 'text-slate-400'
+                              }`}
+                              title={`Editar ${m.label} (Neto 87%)`}
+                            />
                           </td>
                         ))}
-                        <td className="p-2 border border-slate-200 text-right font-bold bg-slate-50">
-                          {formatBs(row.totalNeto87)}
+
+                        {/* TOTAL NETO 87% EDITABLE EN LÍNEA */}
+                        <td className="p-1 border border-slate-200 text-right bg-slate-50">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            defaultValue={row.totalNeto87}
+                            key={`cnet-${row.key}-${row.totalNeto87}`}
+                            onBlur={(e) => {
+                              const nextNet = round2(Math.max(0, Number(e.target.value) || 0));
+                              if (Math.abs(nextNet - row.totalNeto87) > 0.02) {
+                                void handleConsolidatedTotalEdit(row, nextNet);
+                              }
+                            }}
+                            className="w-22 text-right px-1.5 py-0.5 rounded border border-transparent hover:border-slate-300 focus:border-[#002f6c] bg-transparent focus:bg-white font-bold text-slate-900 focus:outline-none"
+                            title="Editar Total Neto 87% (reajusta automáticamente los meses)"
+                          />
                         </td>
-                        <td className="p-2 border border-slate-200 text-right font-bold bg-amber-50 text-[#001e47]">
-                          {formatBs(row.totalBruto100)}
+
+                        {/* 100% PPTO CORPORACIÓN EDITABLE EN LÍNEA */}
+                        <td className="p-1 border border-slate-200 text-right bg-amber-50">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            defaultValue={row.totalBruto100}
+                            key={`cbrut-${row.key}-${row.totalBruto100}`}
+                            onBlur={(e) => {
+                              const nextBruto = round2(Math.max(0, Number(e.target.value) || 0));
+                              if (Math.abs(nextBruto - row.totalBruto100) > 0.02) {
+                                void handleConsolidatedTotalEdit(row, round2(nextBruto * 0.87));
+                              }
+                            }}
+                            className="w-24 text-right px-1.5 py-0.5 rounded border border-transparent hover:border-amber-400 focus:border-[#002f6c] bg-transparent focus:bg-white font-bold text-[#001e47] focus:outline-none"
+                            title="Editar 100% PPTO Corporación (recalcula Neto 87% y meses automáticamente)"
+                          />
+                        </td>
+
+                        {/* ELIMINAR FILA */}
+                        <td className="p-1.5 border border-slate-200 text-center print:hidden">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteConsolidatedRow(row)}
+                            className="p-1 rounded-lg hover:bg-red-100 text-red-600 cursor-pointer"
+                            title="Eliminar esta fila consolidada"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -2011,6 +2450,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                           round2(filteredConsolidated.reduce((a, b) => a + b.totalBruto100, 0))
                         )}
                       </td>
+                      <td className="border border-slate-700 print:hidden" />
                     </tr>
                   </tfoot>
                 </table>

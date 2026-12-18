@@ -103,6 +103,9 @@ assert.ok(!moduloSrc.includes('type="file"'), "No debe existir input de subida d
 assert.ok(!excelSrc.includes("parseImportedGastosExcel"), "No debe existir importador Excel");
 assert.ok(moduloSrc.includes("updateItemInline"), "Edición directa en línea habilitada");
 assert.ok(moduloSrc.includes("expandedMonthRows"), "Edición directa de 12 meses en línea habilitada");
+assert.ok(moduloSrc.includes("handleConsolidatedMonthEdit"), "Edición directa de meses en Consolidado Corporación habilitada");
+assert.ok(moduloSrc.includes("handleConsolidatedTotalEdit"), "Edición directa de totales Neto 87% y 100% en Consolidado habilitada");
+assert.ok(moduloSrc.includes("handleAddDirectConsolidatedRow"), "Creación directa de filas en Consolidado Corporación habilitada");
 
 console.log("OK: gastos_ppto migration, ENDE DEORURO catalogs, 87%/100% formulas, Executive Statistics & PIN 2020 verified.");
 await db.close();

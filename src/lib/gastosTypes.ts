@@ -159,6 +159,8 @@ export interface GastosWorkspace {
   id: string;
   fiscalYear: number;
   versionName: string;
+  consolTitle?: string;
+  consolSubtitle?: string;
   status: 'En Elaboración' | 'Revisión con Áreas' | 'Cerrado para Corporación';
   taxMode: GastosTaxMode;
   partidas: GastosAccountPartida[];

@@ -36,6 +36,8 @@ function sanitizeWorkspace(raw: Partial<GastosWorkspace> | null | undefined): Ga
     id: String(raw.id || fallback.id),
     fiscalYear: Number(raw.fiscalYear || 2027),
     versionName: String(raw.versionName || fallback.versionName),
+    ...(raw.consolTitle ? { consolTitle: String(raw.consolTitle) } : {}),
+    ...(raw.consolSubtitle ? { consolSubtitle: String(raw.consolSubtitle) } : {}),
     status:
       raw.status === 'Revisión con Áreas' || raw.status === 'Cerrado para Corporación'
         ? raw.status
