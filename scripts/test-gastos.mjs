@@ -90,5 +90,19 @@ assert.ok(statsSrc.includes("3. ¿En Qué Gasta Más?"));
 assert.ok(statsSrc.includes("downloadEstadisticasEjecutivasExcel"));
 assert.ok(typesSrc.includes("porcentajeEjecucion"));
 
+const moduloSrc = await readFile(
+  new URL("../src/components/ModuloGastos.tsx", import.meta.url),
+  "utf8"
+);
+const excelSrc = await readFile(
+  new URL("../src/lib/gastosExcel.ts", import.meta.url),
+  "utf8"
+);
+assert.ok(!moduloSrc.includes("Importar Excel"), "No debe existir botón de importar Excel");
+assert.ok(!moduloSrc.includes('type="file"'), "No debe existir input de subida de archivos en /gastos");
+assert.ok(!excelSrc.includes("parseImportedGastosExcel"), "No debe existir importador Excel");
+assert.ok(moduloSrc.includes("updateItemInline"), "Edición directa en línea habilitada");
+assert.ok(moduloSrc.includes("expandedMonthRows"), "Edición directa de 12 meses en línea habilitada");
+
 console.log("OK: gastos_ppto migration, ENDE DEORURO catalogs, 87%/100% formulas, Executive Statistics & PIN 2020 verified.");
 await db.close();

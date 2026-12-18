@@ -1,15 +1,11 @@
 import {
   GASTOS_MACRO_AREAS,
   GASTOS_MONTHS,
-  GastosBudgetItem,
   GastosComputedItem,
   GastosMacroArea,
-  GastosMonthlySchedule,
   GastosWorkspace,
   buildConsolidatedCorporacionMatrix,
   computeBudgetItem,
-  distributeEqually12Months,
-  emptyMonthlySchedule,
   round2,
 } from './gastosTypes';
 
@@ -876,179 +872,9 @@ export async function downloadAreaUnitExcel(
   triggerDownloadBlob(out, `PPTO_${workspace.fiscalYear}_ENDE_DEORURO_AREA_${slug}.xlsx`);
 }
 
-function cellText(val: unknown): string {
-  if (val === null || val === undefined) return '';
-  if (typeof val === 'object') {
-    const obj = val as Record<string, unknown>;
-    if ('result' in obj && obj.result !== undefined && obj.result !== null) {
-      return String(obj.result).trim();
-    }
-    if ('richText' in obj && Array.isArray(obj.richText)) {
-      return obj.richText.map((t: { text?: string }) => t.text || '').join('').trim();
-    }
-  }
-  return String(val).trim();
-}
-
-function cellNum(val: unknown): number {
-  const txt = cellText(val).replace(/,/g, '');
-  const n = Number(txt);
-  return Number.isFinite(n) ? round2(n) : 0;
-}
-
 /**
- * 3. IMPORTADOR INTELIGENTE DE PLANILLAS EXCEL (TANTO DE ÁREA COMO FORMATO CORPORATIVO)
- */
-export async function parseImportedGastosExcel(
-  file: File,
-  workspace: GastosWorkspace,
-  defaultMacroArea: GastosMacroArea = 'ADM',
-  defaultUnitCode = 'SAF'
-): Promise<{ imported: GastosBudgetItem[]; warnings: string[] }> {
-  const { default: ExcelJS } = await import('exceljs');
-  const buf = await file.arrayBuffer();
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(buf);
-
-  const imported: GastosBudgetItem[] = [];
-  const warnings: string[] = [];
-  const now = new Date().toISOString();
-
-  for (const ws of wb.worksheets) {
-    const sheetUpper = ws.name.trim().toUpperCase();
-    if (sheetUpper === 'PARTIDAS' || sheetUpper.startsWith('PPTO SIST')) continue;
-
-    const detectedMacro: GastosMacroArea = sheetUpper.includes('COM')
-      ? 'COM'
-      : sheetUpper.includes('OP')
-      ? 'OP'
-      : defaultMacroArea;
-
-    // Buscar fila de cabeceras en las primeras 10 filas
-    let headerRowIdx = -1;
-    const colMap: Record<string, number> = {};
-
-    for (let r = 1; r <= Math.min(10, ws.rowCount); r++) {
-      const row = ws.getRow(r);
-      const foundCols: Record<string, number> = {};
-      for (let c = 1; c <= Math.min(40, ws.columnCount); c++) {
-        const h = cellText(row.getCell(c).value)
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '')
-          .toUpperCase();
-        if (!h) continue;
-        if (h === 'DESCRIPCION' || h.includes('DESCRIPCION ACTIVIDAD')) foundCols.desc = c;
-        if (h === 'ITEM') foundCols.item = c;
-        if (h === 'CANTIDAD') foundCols.qty = c;
-        if (h.includes('P/UNIT')) foundCols.price = c;
-        if (h === 'CNT.2' || h === 'CNT') foundCols.cnt = c;
-        if (h === 'CUENTA' || h.includes('PARTIDA')) foundCols.cuenta = c;
-        if (h === 'UNIDAD') foundCols.unidad = c;
-        if (h === 'SISTEMA' || h === 'SESITEMA') foundCols.sistema = c;
-        if (h.includes('SOLICITANTE')) foundCols.solicitante = c;
-        if (h === 'PROCESO') foundCols.proceso = c;
-        if (h.includes('JUSTIFICACION')) foundCols.justificacion = c;
-        if (h === 'ENERO' || h === 'ENE') foundCols.ene = c;
-      }
-      if (foundCols.desc && foundCols.qty && foundCols.price) {
-        headerRowIdx = r;
-        Object.assign(colMap, foundCols);
-        break;
-      }
-    }
-
-    if (headerRowIdx < 0) continue;
-
-    for (let r = headerRowIdx + 1; r <= ws.rowCount; r++) {
-      const row = ws.getRow(r);
-      const desc = cellText(row.getCell(colMap.desc).value);
-      const itemTxt = colMap.item ? cellText(row.getCell(colMap.item).value) : '';
-      const qty = cellNum(row.getCell(colMap.qty).value);
-      const price = cellNum(row.getCell(colMap.price).value);
-
-      // Ignorar filas vacías, filas de subtotal o totales
-      if (!desc && !itemTxt) continue;
-      if (/^TOTAL\b|^SUBTOTAL/i.test(desc)) continue;
-      if (qty <= 0 && price <= 0) continue;
-
-      const rawCnt = colMap.cnt ? cellText(row.getCell(colMap.cnt).value) : '';
-      const rawCuenta = colMap.cuenta ? cellText(row.getCell(colMap.cuenta).value).toUpperCase() : '';
-
-      const matchedPartida =
-        workspace.partidas.find((p) => p.cnt === rawCnt) ||
-        workspace.partidas.find((p) => p.cuenta.toUpperCase() === rawCuenta) ||
-        workspace.partidas.find((p) => p.areas.includes(detectedMacro)) ||
-        workspace.partidas[0];
-
-      const rawUnit = colMap.unidad ? cellText(row.getCell(colMap.unidad).value).toUpperCase() : '';
-      const matchedUnit =
-        workspace.unidades.find((u) => u.code.toUpperCase() === rawUnit) ||
-        workspace.unidades.find((u) => u.macroArea === detectedMacro) ||
-        workspace.unidades.find((u) => u.code === defaultUnitCode);
-
-      const rawSys = colMap.sistema ? cellText(row.getCell(colMap.sistema).value).toUpperCase() : '';
-      const matchedCenter =
-        workspace.centros.find(
-          (c) => c.macroArea === detectedMacro && c.sistema.toUpperCase().includes(rawSys) && rawSys.length > 2
-        ) ||
-        workspace.centros.find((c) => c.sistema === matchedUnit?.defaultSistema) ||
-        workspace.centros[0];
-
-      const meses: GastosMonthlySchedule = emptyMonthlySchedule();
-      let monthSum = 0;
-      if (colMap.ene) {
-        GASTOS_MONTHS.forEach((m, idx) => {
-          const val = cellNum(row.getCell(colMap.ene + idx).value);
-          meses[m.key] = val;
-          monthSum += val;
-        });
-      }
-
-      const calcTotal = round2(qty * price);
-      const finalMeses = monthSum > 0 ? meses : distributeEqually12Months(calcTotal);
-
-      const rawProceso = colMap.proceso
-        ? cellText(row.getCell(colMap.proceso).value).toUpperCase()
-        : 'NUEVO';
-      const proceso: GastosBudgetItem['proceso'] =
-        rawProceso === 'CONTINUIDAD' || rawProceso === 'RECURRENTE' ? rawProceso : 'NUEVO';
-
-      imported.push({
-        id: `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${r}`,
-        macroArea: detectedMacro,
-        sistema: matchedCenter?.sistema || 'SISTEMA ORURO URBANO',
-        unitCode: matchedUnit?.code || defaultUnitCode,
-        cnt: matchedPartida.cnt,
-        solicitante: colMap.solicitante
-          ? cellText(row.getCell(colMap.solicitante).value) || matchedUnit?.name || ''
-          : matchedUnit?.name || '',
-        proceso,
-        descripcion: desc || itemTxt,
-        item: itemTxt || desc,
-        cantidad: qty > 0 ? qty : 1,
-        precioUnitario: price,
-        meses: finalMeses,
-        justificacion: colMap.justificacion
-          ? cellText(row.getCell(colMap.justificacion).value)
-          : '',
-        status: 'Validado',
-        updatedAt: now,
-      });
-    }
-  }
-
-  if (imported.length === 0) {
-    warnings.push(
-      'No se encontraron filas con Descripción, Cantidad y Precio Unitario mayores a 0 en el archivo seleccionado.'
-    );
-  }
-
-  return { imported, warnings };
-}
-
-/**
- * 4. EXPORTADOR DE REPORTE ESTADÍSTICO EJECUTIVO PARA GERENCIA Y CORPORACIÓN
- *    (3 Hojas: 1. Flujo Mensual y Macro-Áreas | 2. Grupos y Top Partidas | 3. Ranking Unidades y Sistemas)
+ * 3. EXPORTADOR DE REPORTE ESTADÍSTICO EJECUTIVO PARA GERENCIA Y CORPORACIÓN
+ *    (3 Hojas: 1. Flujo Mensual y Macro-Áreas | 2. En Qué Se Gasta Más | 3. Quién Compra Más y Ejecuta)
  */
 export async function downloadEstadisticasEjecutivasExcel(
   workspace: GastosWorkspace

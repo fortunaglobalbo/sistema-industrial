@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Calculator,
   FileSpreadsheet,
@@ -14,7 +14,6 @@ import {
   Building2,
   Layers,
   Settings2,
-  Upload,
   Download,
   RefreshCw,
   Printer,
@@ -25,6 +24,8 @@ import {
   Check,
   Sparkles,
   BarChart3,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import Swal from 'sweetalert2';
 import {
@@ -45,6 +46,7 @@ import {
   GastosMacroArea,
   GastosMonthKey,
   GastosMonthlySchedule,
+  GastosOrgUnit,
   GastosWorkspace,
   GastosWorkspaceSummaryMeta,
   assignSingleMonth,
@@ -61,13 +63,21 @@ import {
 import {
   downloadAreaUnitExcel,
   downloadCorporacionConsolidatedExcel,
-  parseImportedGastosExcel,
 } from '@/lib/gastosExcel';
 import GastosEstadisticasView from '@/components/GastosEstadisticasView';
 
 const LOCAL_BACKUP_KEY = 'ende_deoruro_gastos_ws_backup_v1';
 
 type ActiveTab = 'items' | 'corporacion' | 'estadisticas' | 'unidades' | 'catalogos';
+
+const GRUPO_NAMES_MAP: Record<string, string> = {
+  '52': 'CONTRATACION DE SERVICIOS',
+  '54': 'MATERIALES, REPUESTOS, COMBUSTIBLES Y LUBRICANTES',
+  '55': 'OTROS GASTOS ASOCIADOS AL PERSONAL',
+  '57': 'SERVICIOS GENERALES',
+  '59': 'TRIBUTOS Y APORTES',
+  '61': 'OTROS GASTOS - AJUSTES',
+};
 
 interface ModuloGastosProps {
   homeSignal?: number;
@@ -83,6 +93,10 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
   const [cloudSynced, setCloudSynced] = useState(true);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('items');
+  const [editingVersionHeader, setEditingVersionHeader] = useState(false);
+
+  // Filas con editor de 12 meses desplegado en línea en la tabla principal
+  const [expandedMonthRows, setExpandedMonthRows] = useState<Record<string, boolean>>({});
 
   // Filtros en Pestaña 1 (Planilla por Área)
   const [filterMacro, setFilterMacro] = useState<GastosMacroArea | 'ALL'>('ALL');
@@ -95,7 +109,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
   const [consolSystemFilter, setConsolSystemFilter] = useState<string>('ALL');
   const [consolSearch, setConsolSearch] = useState('');
 
-  // Modal de creación / edición de ítem presupuestario
+  // Modal de creación / edición completa de ítem presupuestario
   const [showItemModal, setShowItemModal] = useState(false);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [formMacroArea, setFormMacroArea] = useState<GastosMacroArea>('ADM');
@@ -115,7 +129,14 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
   const [formJustificacion, setFormJustificacion] = useState<string>('');
   const [formStatus, setFormStatus] = useState<GastosItemStatus>('Validado');
 
-  // Formularios rápidos para agregar nuevo Centro CCO o nueva Partida en Pestaña 4
+  // Formulario rápido para agregar Nueva Unidad en Pestaña 4 (Unidades y Topes)
+  const [newUnitCode, setNewUnitCode] = useState('');
+  const [newUnitName, setNewUnitName] = useState('');
+  const [newUnitMacro, setNewUnitMacro] = useState<GastosMacroArea>('ADM');
+  const [newUnitSistema, setNewUnitSistema] = useState('SISTEMA ORURO URBANO');
+  const [newUnitTope, setNewUnitTope] = useState('');
+
+  // Formularios rápidos para agregar nuevo Centro CCO o nueva Partida en Pestaña 5
   const [newCenterSistema, setNewCenterSistema] = useState('');
   const [newCenterArea, setNewCenterArea] = useState<GastosMacroArea>('OP');
   const [newCenterCco, setNewCenterCco] = useState('');
@@ -127,8 +148,6 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
   const [newPartidaGrupo, setNewPartidaGrupo] = useState(
     'MATERIALES, REPUESTOS, COMBUSTIBLES Y LUBRICANTES'
   );
-
-  const excelImportRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     void initializeData();
@@ -204,6 +223,66 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       setSaving(false);
       setCloudSynced(false);
     }
+  };
+
+  // =========================================================================
+  // EDICIÓN DIRECTA EN LÍNEA DE CUALQUIER CAMPO DE UN GASTO / ÍTEM
+  // =========================================================================
+  const updateItemInline = async (
+    itemId: string,
+    updater: (prev: GastosBudgetItem) => GastosBudgetItem
+  ) => {
+    const nextItems = workspace.items.map((it) =>
+      it.id === itemId ? { ...updater(it), updatedAt: new Date().toISOString() } : it
+    );
+    await persistWorkspaceUpdate({
+      ...workspace,
+      items: nextItems,
+    });
+  };
+
+  const handleInlineQtyOrPriceChange = async (
+    it: GastosComputedItem,
+    nextQty: number,
+    nextPrice: number
+  ) => {
+    const safeQty = Math.max(0, round2(nextQty));
+    const safePrice = Math.max(0, round2(nextPrice));
+    const newTotal = round2(safeQty * safePrice);
+    const oldMonthSum = it.totalProgramadoAnual;
+
+    await updateItemInline(it.id, (prev) => {
+      let updatedMeses = { ...prev.meses };
+      // Si los meses antes cuadraban o estaban vacíos, reescalar automáticamente los meses para mantener el cuadre
+      if (oldMonthSum <= 0 && newTotal > 0) {
+        updatedMeses = distributeEqually12Months(newTotal);
+      } else if (it.isCuadrado && oldMonthSum > 0) {
+        const activeKeys = GASTOS_MONTHS.map((m) => m.key).filter(
+          (k) => (Number(prev.meses[k]) || 0) > 0
+        );
+        if (activeKeys.length === 1) {
+          updatedMeses = assignSingleMonth(newTotal, activeKeys[0]);
+        } else if (activeKeys.length > 1) {
+          const factor = newTotal / oldMonthSum;
+          let acc = 0;
+          activeKeys.forEach((k, idx) => {
+            if (idx < activeKeys.length - 1) {
+              updatedMeses[k] = round2((Number(prev.meses[k]) || 0) * factor);
+              acc = round2(acc + updatedMeses[k]);
+            } else {
+              updatedMeses[k] = round2(Math.max(0, newTotal - acc));
+            }
+          });
+        }
+      }
+
+      return {
+        ...prev,
+        cantidad: safeQty,
+        precioUnitario: safePrice,
+        meses: updatedMeses,
+      };
+    });
   };
 
   // =========================================================================
@@ -301,6 +380,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
           it.item,
           it.solicitante,
           it.justificacion,
+          it.nroOrdenCompra || '',
         ]
           .join(' ')
           .toLowerCase();
@@ -332,8 +412,15 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
   }, [consolidatedMatrix, consolSystemFilter, consolSearch]);
 
   const uniqueSistemas = useMemo(
-    () => Array.from(new Set(workspace.centros.map((c) => c.sistema))),
-    [workspace.centros]
+    () =>
+      Array.from(
+        new Set([
+          ...workspace.centros.map((c) => c.sistema),
+          ...workspace.unidades.map((u) => u.defaultSistema),
+          ...workspace.items.map((i) => i.sistema),
+        ])
+      ).filter(Boolean),
+    [workspace.centros, workspace.unidades, workspace.items]
   );
 
   // =========================================================================
@@ -447,7 +534,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
   };
 
   // =========================================================================
-  // MODAL DE CREACIÓN / EDICIÓN DE GASTO (CON CÁLCULO MENSUAL INTELIGENTE)
+  // MODAL DE CREACIÓN / EDICIÓN DE GASTO
   // =========================================================================
   const openNewItemModal = (presetUnitCode?: string, presetMacro?: GastosMacroArea) => {
     setEditingItemId(null);
@@ -467,7 +554,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
     setFormMacroArea(macro);
     setFormUnitCode(chosenUnit?.code || 'SAF');
     setFormSistema(chosenUnit?.defaultSistema || 'SISTEMA ORURO URBANO');
-    setFormCnt(firstPartida.cnt);
+    setFormCnt(firstPartida?.cnt || '33400');
     setFormSolicitante(chosenUnit?.name.toUpperCase() || '');
     setFormProceso('NUEVO');
     setFormDescripcion('');
@@ -552,20 +639,11 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       });
       return;
     }
-    if (formExpectedTotal <= 0) {
-      Swal.fire({
-        icon: 'warning',
-        title: 'Monto en cero',
-        text: 'Ingresa una Cantidad y Precio Unitario mayores a 0.',
-      });
-      return;
-    }
 
     let finalMeses = { ...formMeses };
-    // Si todavía dejó los 12 meses en 0, asignar automáticamente al mes seleccionado o prorratear
     if (formMonthsSum === 0 && formExpectedTotal > 0) {
       finalMeses = assignSingleMonth(formExpectedTotal, formSingleMonth);
-    } else if (Math.abs(formExpectedTotal - formMonthsSum) > 0.05) {
+    } else if (formExpectedTotal > 0 && Math.abs(formExpectedTotal - formMonthsSum) > 0.05) {
       const ask = await Swal.fire({
         icon: 'question',
         title: 'Diferencia en programación mensual',
@@ -634,6 +712,8 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       cantidad: item.cantidad,
       precioUnitario: item.precioUnitario,
       meses: { ...item.meses },
+      montoEjecutado: item.montoEjecutado || 0,
+      nroOrdenCompra: item.nroOrdenCompra || '',
       justificacion: item.justificacion,
       status: 'Borrador',
       updatedAt: new Date().toISOString(),
@@ -681,91 +761,14 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
     });
   };
 
-  const handleQuickStatusItem = async (id: string, nextStatus: GastosItemStatus) => {
-    await persistWorkspaceUpdate({
-      ...workspace,
-      items: workspace.items.map((it) =>
-        it.id === id ? { ...it, status: nextStatus, updatedAt: new Date().toISOString() } : it
-      ),
-    });
-  };
-
-  const handleQuickExecutedAmount = async (id: string, nextExecuted: number) => {
-    const cleanVal = round2(Math.max(0, nextExecuted));
-    await persistWorkspaceUpdate({
-      ...workspace,
-      items: workspace.items.map((it) =>
-        it.id === id
-          ? { ...it, montoEjecutado: cleanVal, updatedAt: new Date().toISOString() }
-          : it
-      ),
-    });
-  };
-
-  const handleImportExcelFile = async (file: File) => {
-    try {
-      const defaultMacro = filterMacro !== 'ALL' ? filterMacro : 'ADM';
-      const defaultUnit = filterUnit !== 'ALL' ? filterUnit : 'SAF';
-      const { imported, warnings } = await parseImportedGastosExcel(
-        file,
-        workspace,
-        defaultMacro,
-        defaultUnit
-      );
-
-      if (imported.length === 0) {
-        Swal.fire({
-          icon: 'warning',
-          title: 'Sin filas importables',
-          text: warnings.join('\n') || 'Revisa que el Excel tenga columnas Descripción, Cantidad y P/Unit.',
-        });
-        return;
-      }
-
-      const modeAsk = await Swal.fire({
-        icon: 'question',
-        title: `Se detectaron ${imported.length} gasto(s) en el Excel`,
-        text: '¿Deseas sumarlos a la planilla actual o reemplazar los ítems existentes?',
-        showDenyButton: true,
-        showCancelButton: true,
-        confirmButtonColor: '#002f6c',
-        confirmButtonText: `Agregar (${imported.length}) a lo actual`,
-        denyButtonText: 'Reemplazar planilla actual',
-        cancelButtonText: 'Cancelar',
-      });
-
-      if (modeAsk.isDismissed) return;
-
-      const nextItems = modeAsk.isConfirmed ? [...imported, ...workspace.items] : imported;
-      await persistWorkspaceUpdate({
-        ...workspace,
-        items: nextItems,
-      });
-
-      Swal.fire({
-        icon: 'success',
-        title: 'Importación completada',
-        text: `Se cargaron ${imported.length} requerimiento(s) y se recalcularon todos los consolidados.`,
-        timer: 2000,
-        showConfirmButton: false,
-      });
-    } catch (err) {
-      Swal.fire({
-        icon: 'error',
-        title: 'Error al leer el archivo Excel',
-        text: err instanceof Error ? err.message : 'Verifica que sea un archivo .xlsx válido.',
-      });
-    }
-  };
-
   const summarizeActiveMonths = (meses: GastosMonthlySchedule): string => {
     const active = GASTOS_MONTHS.filter((m) => (Number(meses[m.key]) || 0) > 0);
-    if (active.length === 0) return 'Sin programar';
+    if (active.length === 0) return '0 meses';
     if (active.length === 12) {
       const vals = active.map((m) => meses[m.key]);
       const allSimilar = Math.max(...vals) - Math.min(...vals) < 1;
-      if (allSimilar) return `12 meses (Bs. ${formatBs(vals[0])}/mes)`;
-      return '12 meses programados';
+      if (allSimilar) return `12 meses (${formatBs(vals[0])}/mes)`;
+      return '12 meses';
     }
     if (active.length <= 3) {
       return active.map((m) => `${m.shortLabel}: ${formatBs(meses[m.key])}`).join(' · ');
@@ -789,42 +792,83 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
 
   return (
     <div className="space-y-5" style={{ fontFamily: GASTOS_TAHOMA_FONT }}>
-      <input
-        ref={excelImportRef}
-        type="file"
-        accept=".xlsx"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleImportExcelFile(f);
-          e.target.value = '';
-        }}
-      />
-
       {/* =================================================================== */}
-      {/* BARRA SUPERIOR DE VERSIÓN, SINCRONIZACIÓN Y DESCARGA CORPORACIÓN    */}
+      {/* BARRA SUPERIOR DE VERSIÓN EDITABLE Y DESCARGA CORPORACIÓN           */}
+      {/* (CERO IMPORTACIÓN DE ARCHIVOS - 100% EDITABLE EN EL SISTEMA)        */}
       {/* =================================================================== */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-3.5 flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 bg-slate-100 border border-slate-300 rounded-xl px-2.5 py-1.5">
-            <FolderKanban className="w-4 h-4 text-[#002f6c] shrink-0" />
-            <select
-              value={workspace.id}
-              onChange={(e) => void handleSwitchVersion(e.target.value)}
-              className="bg-transparent text-xs font-bold text-[#001e47] focus:outline-none cursor-pointer pr-2"
-              title="Cambiar versión o escenario presupuestario"
-            >
-              {versions.length === 0 ? (
-                <option value={workspace.id}>{workspace.versionName}</option>
-              ) : (
-                versions.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.versionName} ({v.itemsCount} ítems)
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
+          {!editingVersionHeader ? (
+            <div className="flex items-center gap-1.5 bg-slate-100 border border-slate-300 rounded-xl px-2.5 py-1.5">
+              <FolderKanban className="w-4 h-4 text-[#002f6c] shrink-0" />
+              <select
+                value={workspace.id}
+                onChange={(e) => void handleSwitchVersion(e.target.value)}
+                className="bg-transparent text-xs font-bold text-[#001e47] focus:outline-none cursor-pointer pr-1"
+                title="Cambiar versión o escenario presupuestario"
+              >
+                {versions.length === 0 ? (
+                  <option value={workspace.id}>{workspace.versionName}</option>
+                ) : (
+                  versions.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.versionName} ({v.itemsCount} ítems)
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={() => setEditingVersionHeader(true)}
+                className="p-1 rounded-lg hover:bg-blue-100 text-[#002f6c] cursor-pointer"
+                title="Editar nombre y año de esta versión"
+              >
+                <Edit2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5 bg-blue-50 border border-blue-300 rounded-xl px-2.5 py-1.5">
+              <input
+                type="number"
+                defaultValue={workspace.fiscalYear}
+                id="edit-ws-year"
+                className="w-18 px-2 py-1 rounded-lg border border-blue-300 bg-white text-xs font-bold text-[#001e47]"
+                title="Año fiscal"
+              />
+              <input
+                type="text"
+                defaultValue={workspace.versionName}
+                id="edit-ws-name"
+                className="w-56 px-2.5 py-1 rounded-lg border border-blue-300 bg-white text-xs font-bold text-[#001e47]"
+                title="Nombre de la versión"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  const yInput = document.getElementById('edit-ws-year') as HTMLInputElement | null;
+                  const nInput = document.getElementById('edit-ws-name') as HTMLInputElement | null;
+                  const nextYear = Number(yInput?.value) || workspace.fiscalYear;
+                  const nextName = nInput?.value?.trim() || workspace.versionName;
+                  setEditingVersionHeader(false);
+                  void persistWorkspaceUpdate({
+                    ...workspace,
+                    fiscalYear: nextYear,
+                    versionName: nextName,
+                  });
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#002f6c] text-white text-xs font-bold cursor-pointer"
+              >
+                Guardar
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingVersionHeader(false)}
+                className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           <button
             type="button"
@@ -869,12 +913,12 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             {saving ? (
               <>
                 <RefreshCw className="w-3 h-3 animate-spin" />
-                <span>Guardando...</span>
+                <span>Guardando cambios...</span>
               </>
             ) : cloudSynced ? (
               <>
                 <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                <span>Sincronizado en Nube</span>
+                <span>Todo Guardado en Nube</span>
               </>
             ) : (
               <span>Respaldo Local Activo</span>
@@ -883,16 +927,6 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => excelImportRef.current?.click()}
-            className="flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 px-3 py-2 rounded-xl text-xs font-bold transition cursor-pointer"
-            title="Importar ítems desde una planilla Excel enviada por un área"
-          >
-            <Upload className="w-3.5 h-3.5 text-[#002f6c]" />
-            <span>Importar Excel</span>
-          </button>
-
           <button
             type="button"
             onClick={() => void downloadCorporacionConsolidatedExcel(workspace)}
@@ -1013,7 +1047,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       </div>
 
       {/* =================================================================== */}
-      {/* PESTAÑAS PRINCIPALES DEL MÓDULO (4 VISTAS CONECTADAS)               */}
+      {/* PESTAÑAS PRINCIPALES DEL MÓDULO (5 VISTAS CONECTADAS)               */}
       {/* =================================================================== */}
       <div className="bg-white rounded-2xl border border-slate-200 p-1.5 shadow-sm flex flex-wrap items-center justify-between gap-2 print:hidden">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -1027,7 +1061,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             }`}
           >
             <Layers className={`w-4 h-4 ${activeTab === 'items' ? 'text-amber-300' : 'text-[#002f6c]'}`} />
-            <span>1. Planilla por Área (ADM / COM / OP)</span>
+            <span>1. Planilla Editable por Área</span>
           </button>
 
           <button
@@ -1072,7 +1106,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             <Building2
               className={`w-4 h-4 ${activeTab === 'unidades' ? 'text-amber-300' : 'text-purple-700'}`}
             />
-            <span>4. Unidades y Topes</span>
+            <span>4. Unidades y Topes (Editable)</span>
           </button>
 
           <button
@@ -1087,7 +1121,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             <Settings2
               className={`w-4 h-4 ${activeTab === 'catalogos' ? 'text-amber-300' : 'text-slate-600'}`}
             />
-            <span>5. Catálogos CCO</span>
+            <span>5. Catálogos CCO y Partidas</span>
           </button>
         </div>
 
@@ -1102,12 +1136,11 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       </div>
 
       {/* =================================================================== */}
-      {/* VISTA 1: PLANILLA OPERATIVA POR ÁREA (ADM / COM / OP)               */}
+      {/* VISTA 1: PLANILLA 100% EDITABLE EN LÍNEA POR ÁREA (ADM / COM / OP)  */}
       {/* =================================================================== */}
       {activeTab === 'items' && (
         <div className="space-y-4">
           <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3 print:hidden">
-            {/* Botones rápidos de Macro-Área */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
@@ -1193,7 +1226,6 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
               </div>
             </div>
 
-            {/* Filtros por Unidad, Partida y Buscador */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
               <select
                 value={filterUnit}
@@ -1215,7 +1247,7 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                 onChange={(e) => setFilterCuenta(e.target.value)}
                 className="px-3 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-slate-800 focus:outline-none focus:border-[#002f6c]"
               >
-                <option value="ALL">Todas las Partidas / Cuentas (33)</option>
+                <option value="ALL">Todas las Partidas / Cuentas ({workspace.partidas.length})</option>
                 {workspace.partidas
                   .filter((p) => filterMacro === 'ALL' || p.areas.includes(filterMacro))
                   .map((p) => (
@@ -1231,14 +1263,23 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                   type="text"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Buscar por código 12 dígitos, ítem, cuenta, área..."
+                  placeholder="Buscar código, ítem, cuenta, área, OC..."
                   className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:border-[#002f6c]"
                 />
               </div>
             </div>
+
+            <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+              <Edit2 className="w-3.5 h-3.5 text-[#002f6c]" />
+              <span>
+                <b>Edición directa activa:</b> haz clic sobre cualquier celda (Unidad, Sistema,
+                Partida, Descripción, Ítem, Cantidad, Precio, Meses o Ejecución) para editarla al
+                instante.
+              </span>
+            </div>
           </div>
 
-          {/* Tabla de Ítems Presupuestarios */}
+          {/* Tabla 100% Editable en Línea */}
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
             {filteredItems.length === 0 ? (
               <div className="p-12 text-center space-y-3">
@@ -1260,219 +1301,533 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-[#001e47] text-white uppercase text-[10.5px] border-b-2 border-amber-400">
-                      <th className="py-3 px-3">Área / Unidad / Código</th>
-                      <th className="py-3 px-3">Partida (En qué gasta)</th>
-                      <th className="py-3 px-3">Descripción e Ítem</th>
-                      <th className="py-3 px-3 text-right">Presupuestado</th>
-                      <th className="py-3 px-3">Ejecución Real (Compra)</th>
-                      <th className="py-3 px-3 text-right">100% Corp.</th>
-                      <th className="py-3 px-3 text-center">Estado / Acciones</th>
+                      <th className="py-3 px-2.5">Área / Unidad / Sistema</th>
+                      <th className="py-3 px-2.5">Partida (En qué gasta)</th>
+                      <th className="py-3 px-2.5">Descripción, Ítem y Justificación</th>
+                      <th className="py-3 px-2.5">Cant. × P/Unit. y Meses</th>
+                      <th className="py-3 px-2.5">Ejecución Real (Compra)</th>
+                      <th className="py-3 px-2.5 text-right">100% Corp.</th>
+                      <th className="py-3 px-2.5 text-center">Estado / Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {filteredItems.map((it) => (
-                      <tr key={it.id} className="hover:bg-blue-50/40 transition align-top">
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                                GASTOS_MACRO_AREAS[it.macroArea].badgeClass
-                              }`}
-                            >
-                              {it.macroArea}
-                            </span>
-                            <span className="font-bold text-[#002f6c]">{it.unitCode}</span>
-                          </div>
-                          <p className="text-[11px] font-semibold text-slate-700 mt-0.5 truncate max-w-[180px]">
-                            {it.unitName}
-                          </p>
-                          <p className="text-[10px] text-slate-500">{it.sistema}</p>
-                          <span
-                            className="inline-block mt-1 font-mono text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-300 px-1.5 py-0.5 rounded"
-                            title="Código Corporativo automático: CCO + GRP + CNT"
-                          >
-                            {it.codigoCorporacion}
-                          </span>
-                        </td>
+                    {filteredItems.map((it) => {
+                      const isMonthsOpen = Boolean(expandedMonthRows[it.id]);
+                      return (
+                        <React.Fragment key={it.id}>
+                          <tr className="hover:bg-blue-50/35 transition align-top">
+                            {/* 1. UNIDAD, MACRO-ÁREA Y SISTEMA EDITABLES */}
+                            <td className="py-2.5 px-2.5 min-w-[195px] space-y-1">
+                              <div className="flex items-center gap-1">
+                                <select
+                                  value={it.macroArea}
+                                  onChange={(e) => {
+                                    const nextMacro = e.target.value as GastosMacroArea;
+                                    void updateItemInline(it.id, (prev) => ({
+                                      ...prev,
+                                      macroArea: nextMacro,
+                                    }));
+                                  }}
+                                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer ${
+                                    GASTOS_MACRO_AREAS[it.macroArea].badgeClass
+                                  }`}
+                                  title="Cambiar Macro-Área (ADM / COM / OP)"
+                                >
+                                  <option value="ADM">ADM</option>
+                                  <option value="COM">COM</option>
+                                  <option value="OP">OP</option>
+                                </select>
 
-                        <td className="py-3 px-3 max-w-[210px]">
-                          <div className="font-bold text-slate-900 leading-snug">
-                            {it.cuentaNombre}
-                          </div>
-                          <div className="text-[10px] text-slate-500 font-semibold mt-0.5">
-                            Cuenta <span className="text-[#002f6c] font-bold">{it.cnt}</span> · Grupo{' '}
-                            <span className="font-bold">{it.grp}</span>
-                          </div>
-                          <div className="text-[10px] text-slate-400 truncate">{it.grupoNombre}</div>
-                        </td>
+                                <select
+                                  value={it.unitCode}
+                                  onChange={(e) => {
+                                    const nextCode = e.target.value;
+                                    const uFound = workspace.unidades.find(
+                                      (u) => u.code === nextCode
+                                    );
+                                    void updateItemInline(it.id, (prev) => ({
+                                      ...prev,
+                                      unitCode: nextCode,
+                                      ...(uFound
+                                        ? {
+                                            macroArea: uFound.macroArea,
+                                            sistema: uFound.defaultSistema,
+                                            solicitante: uFound.name.toUpperCase(),
+                                          }
+                                        : {}),
+                                    }));
+                                  }}
+                                  className="flex-1 min-w-0 px-1.5 py-0.5 rounded border border-slate-300 bg-white text-[11px] font-bold text-[#002f6c] focus:outline-none focus:border-[#002f6c]"
+                                  title="Cambiar Unidad Organizacional"
+                                >
+                                  {workspace.unidades.map((u) => (
+                                    <option key={u.code} value={u.code}>
+                                      {u.code} · {u.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
 
-                        <td className="py-3 px-3 max-w-[290px]">
-                          <div className="font-bold text-slate-900 leading-snug">
-                            {it.descripcion}
-                          </div>
-                          <div className="text-[11px] text-slate-600 mt-0.5">
-                            <span className="font-semibold text-slate-500">Ítem:</span> {it.item}
-                          </div>
-                          {it.justificacion && (
-                            <div className="text-[10px] text-slate-500 italic mt-1 line-clamp-2">
-                              “{it.justificacion}”
-                            </div>
-                          )}
-                        </td>
-
-                        <td className="py-3 px-3 text-right whitespace-nowrap">
-                          <div className="font-bold text-slate-900 text-xs">
-                            Bs. {formatBs(it.totalCantidadPrecio)}
-                          </div>
-                          <div className="text-[10px] text-slate-500">
-                            {it.cantidad} × Bs. {formatBs(it.precioUnitario)}
-                          </div>
-                          <div className="text-[10px] text-slate-500 mt-0.5">
-                            {summarizeActiveMonths(it.meses)}
-                          </div>
-                          {!it.isCuadrado && (
-                            <span className="inline-flex items-center gap-1 text-[9.5px] font-bold text-red-700 bg-red-100 px-1.5 py-0.5 rounded mt-0.5">
-                              Dif: {formatBs(it.diferenciaCuadre)}
-                            </span>
-                          )}
-                        </td>
-
-                        <td className="py-3 px-3 min-w-[185px]">
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              defaultValue={it.ejecutadoRaw || ''}
-                              key={`${it.id}-${it.ejecutadoRaw}`}
-                              placeholder="0.00 ejecutado"
-                              onBlur={(e) => {
-                                const nextVal = Number(e.target.value) || 0;
-                                if (Math.abs(nextVal - it.ejecutadoRaw) > 0.01) {
-                                  void handleQuickExecutedAmount(it.id, nextVal);
-                                }
-                              }}
-                              className="w-24 px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-900 focus:outline-none focus:border-[#002f6c]"
-                              title="Monto real ejecutado / comprado (se guarda al salir de la casilla)"
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleQuickExecutedAmount(
-                                  it.id,
-                                  it.totalProgramadoAnual > 0
-                                    ? it.totalProgramadoAnual
-                                    : it.totalCantidadPrecio
-                                )
-                              }
-                              className="px-2 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[10px] font-bold cursor-pointer"
-                              title="Marcar compra ejecutada al 100%"
-                            >
-                              100%
-                            </button>
-                          </div>
-
-                          <div className="mt-1.5">
-                            <div className="flex items-center justify-between text-[10px] font-bold">
-                              <span
-                                className={
-                                  it.porcentajeEjecucion >= 75
-                                    ? 'text-emerald-700'
-                                    : it.porcentajeEjecucion > 0
-                                    ? 'text-amber-700'
-                                    : 'text-slate-400'
-                                }
+                              <select
+                                value={it.sistema}
+                                onChange={(e) => {
+                                  const nextSys = e.target.value;
+                                  void updateItemInline(it.id, (prev) => ({
+                                    ...prev,
+                                    sistema: nextSys,
+                                  }));
+                                }}
+                                className="w-full px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] font-semibold text-slate-700 focus:outline-none focus:border-[#002f6c]"
+                                title="Cambiar Sistema / Centro de Costo"
                               >
-                                {it.porcentajeEjecucion}% ejecutado
-                              </span>
-                              {it.nroOrdenCompra && (
-                                <span className="text-[9.5px] font-mono text-[#002f6c]">
-                                  {it.nroOrdenCompra}
+                                {uniqueSistemas.map((sys) => (
+                                  <option key={sys} value={sys}>
+                                    {sys}
+                                  </option>
+                                ))}
+                              </select>
+
+                              <div className="flex items-center justify-between gap-1">
+                                <span
+                                  className="inline-block font-mono text-[10px] font-bold bg-slate-100 text-slate-800 border border-slate-300 px-1.5 py-0.5 rounded"
+                                  title="Código Corporativo automático: CCO + GRP + CNT"
+                                >
+                                  {it.codigoCorporacion}
                                 </span>
-                              )}
-                            </div>
-                            <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden mt-0.5">
-                              <div
-                                className={`h-full rounded-full ${
-                                  it.porcentajeEjecucion >= 75
-                                    ? 'bg-emerald-600'
-                                    : it.porcentajeEjecucion > 0
-                                    ? 'bg-amber-500'
-                                    : 'bg-slate-300'
-                                }`}
-                                style={{ width: `${Math.min(100, it.porcentajeEjecucion)}%` }}
+                                <select
+                                  value={it.proceso}
+                                  onChange={(e) => {
+                                    const nextProc = e.target.value as GastosBudgetItem['proceso'];
+                                    void updateItemInline(it.id, (prev) => ({
+                                      ...prev,
+                                      proceso: nextProc,
+                                    }));
+                                  }}
+                                  className="text-[9.5px] font-bold px-1.5 py-0.5 rounded border border-slate-200 bg-white text-slate-600 cursor-pointer"
+                                >
+                                  <option value="NUEVO">NUEVO</option>
+                                  <option value="RECURRENTE">RECURRENTE</option>
+                                  <option value="CONTINUIDAD">CONTINUIDAD</option>
+                                </select>
+                              </div>
+                            </td>
+
+                            {/* 2. PARTIDA / CUENTA EDITABLE */}
+                            <td className="py-2.5 px-2.5 min-w-[200px] max-w-[230px]">
+                              <select
+                                value={it.cnt}
+                                onChange={(e) => {
+                                  const nextCnt = e.target.value;
+                                  void updateItemInline(it.id, (prev) => ({
+                                    ...prev,
+                                    cnt: nextCnt,
+                                  }));
+                                }}
+                                className="w-full px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-900 focus:outline-none focus:border-[#002f6c]"
+                                title="Cambiar Partida / Cuenta"
+                              >
+                                {workspace.partidas.map((pt) => (
+                                  <option key={pt.cnt} value={pt.cnt}>
+                                    {pt.cnt} · {pt.cuenta}
+                                  </option>
+                                ))}
+                              </select>
+                              <div className="text-[10px] text-slate-500 font-semibold mt-1 px-0.5">
+                                Cuenta <span className="text-[#002f6c] font-bold">{it.cnt}</span> ·
+                                Grupo <span className="font-bold">{it.grp}</span>
+                              </div>
+                              <div className="text-[9.5px] text-slate-400 truncate px-0.5">
+                                {it.grupoNombre}
+                              </div>
+                            </td>
+
+                            {/* 3. DESCRIPCIÓN, ÍTEM Y JUSTIFICACIÓN EDITABLES EN LÍNEA */}
+                            <td className="py-2.5 px-2.5 min-w-[250px] space-y-1">
+                              <input
+                                type="text"
+                                defaultValue={it.descripcion}
+                                key={`desc-${it.id}-${it.descripcion}`}
+                                placeholder="Descripción del gasto..."
+                                onBlur={(e) => {
+                                  const val = e.target.value.trim();
+                                  if (val && val !== it.descripcion) {
+                                    void updateItemInline(it.id, (prev) => ({
+                                      ...prev,
+                                      descripcion: val,
+                                    }));
+                                  }
+                                }}
+                                className="w-full px-2 py-1 rounded-lg border border-transparent hover:border-slate-300 focus:border-[#002f6c] focus:bg-white bg-transparent font-bold text-slate-900 text-xs focus:outline-none"
+                                title="Haz clic para editar la descripción"
                               />
-                            </div>
-                          </div>
-                        </td>
+                              <div className="flex items-center gap-1 px-1">
+                                <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                                  Ítem:
+                                </span>
+                                <input
+                                  type="text"
+                                  defaultValue={it.item}
+                                  key={`item-${it.id}-${it.item}`}
+                                  placeholder="Detalle del ítem..."
+                                  onBlur={(e) => {
+                                    const val = e.target.value.trim();
+                                    if (val !== it.item) {
+                                      void updateItemInline(it.id, (prev) => ({
+                                        ...prev,
+                                        item: val || prev.descripcion,
+                                      }));
+                                    }
+                                  }}
+                                  className="w-full px-1.5 py-0.5 rounded border border-transparent hover:border-slate-300 focus:border-[#002f6c] bg-transparent text-[11px] text-slate-700 focus:bg-white focus:outline-none"
+                                />
+                              </div>
+                              <div className="flex items-center gap-1 px-1">
+                                <span className="text-[10px] font-bold text-slate-400 shrink-0">
+                                  Justif:
+                                </span>
+                                <input
+                                  type="text"
+                                  defaultValue={it.justificacion}
+                                  key={`just-${it.id}-${it.justificacion}`}
+                                  placeholder="Agregar justificación..."
+                                  onBlur={(e) => {
+                                    const val = e.target.value.trim();
+                                    if (val !== it.justificacion) {
+                                      void updateItemInline(it.id, (prev) => ({
+                                        ...prev,
+                                        justificacion: val,
+                                      }));
+                                    }
+                                  }}
+                                  className="w-full px-1.5 py-0.5 rounded border border-transparent hover:border-slate-300 focus:border-[#002f6c] bg-transparent text-[10.5px] italic text-slate-500 focus:bg-white focus:outline-none"
+                                />
+                              </div>
+                            </td>
 
-                        <td className="py-3 px-3 text-right whitespace-nowrap">
-                          <div className="font-bold text-[#002f6c] text-xs">
-                            Bs. {formatBs(it.totalBruto100)}
-                          </div>
-                          <div className="text-[10px] text-slate-500">
-                            Neto 87%: {formatBs(it.totalNeto87)}
-                          </div>
-                        </td>
+                            {/* 4. CANTIDAD × PRECIO UNITARIO Y DESPLEGABLE DE 12 MESES EDITABLES */}
+                            <td className="py-2.5 px-2.5 min-w-[205px]">
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  defaultValue={it.cantidad}
+                                  key={`qty-${it.id}-${it.cantidad}`}
+                                  onBlur={(e) => {
+                                    const nextQ = Number(e.target.value) || 0;
+                                    if (Math.abs(nextQ - it.cantidad) > 0.001) {
+                                      void handleInlineQtyOrPriceChange(
+                                        it,
+                                        nextQ,
+                                        it.precioUnitario
+                                      );
+                                    }
+                                  }}
+                                  className="w-16 px-1.5 py-1 rounded-lg border border-slate-300 bg-white text-right text-[11px] font-bold text-slate-900 focus:outline-none focus:border-[#002f6c]"
+                                  title="Cantidad editable"
+                                />
+                                <span className="text-slate-400 font-bold">×</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  defaultValue={it.precioUnitario}
+                                  key={`prc-${it.id}-${it.precioUnitario}`}
+                                  onBlur={(e) => {
+                                    const nextP = Number(e.target.value) || 0;
+                                    if (Math.abs(nextP - it.precioUnitario) > 0.001) {
+                                      void handleInlineQtyOrPriceChange(it, it.cantidad, nextP);
+                                    }
+                                  }}
+                                  className="w-24 px-1.5 py-1 rounded-lg border border-slate-300 bg-white text-right text-[11px] font-bold text-slate-900 focus:outline-none focus:border-[#002f6c]"
+                                  title="Precio Unitario (Bs.) editable"
+                                />
+                              </div>
 
-                        <td className="py-3 px-3 text-center whitespace-nowrap">
-                          <select
-                            value={it.status}
-                            onChange={(e) =>
-                              void handleQuickStatusItem(it.id, e.target.value as GastosItemStatus)
-                            }
-                            className={`text-[10.5px] font-bold px-2 py-1 rounded-lg border mb-1.5 cursor-pointer ${
-                              it.status === 'Aprobado Corporación'
-                                ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
-                                : it.status === 'Validado'
-                                ? 'bg-blue-50 text-blue-900 border-blue-300'
-                                : it.status === 'Enviado a Área'
-                                ? 'bg-amber-50 text-amber-900 border-amber-300'
-                                : 'bg-slate-100 text-slate-700 border-slate-300'
-                            }`}
-                          >
-                            <option value="Borrador">Borrador</option>
-                            <option value="Enviado a Área">Enviado a Área</option>
-                            <option value="Validado">Validado</option>
-                            <option value="Aprobado Corporación">Aprobado Corp.</option>
-                          </select>
+                              <div className="flex items-center justify-between mt-1">
+                                <span className="font-bold text-slate-900 text-[11.5px]">
+                                  = Bs. {formatBs(it.totalCantidadPrecio)}
+                                </span>
+                                {!it.isCuadrado && (
+                                  <span className="text-[9.5px] font-bold text-red-700 bg-red-100 px-1.5 py-0.5 rounded">
+                                    Dif: {formatBs(it.diferenciaCuadre)}
+                                  </span>
+                                )}
+                              </div>
 
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditItemModal(it)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-100 text-[#002f6c] cursor-pointer"
-                              title="Editar gasto y distribución mensual"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDuplicateItem(it)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-amber-800 cursor-pointer"
-                              title="Duplicar gasto"
-                            >
-                              <Copy className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteItem(it)}
-                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-red-700 cursor-pointer"
-                              title="Eliminar gasto"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedMonthRows((prev) => ({
+                                    ...prev,
+                                    [it.id]: !prev[it.id],
+                                  }))
+                                }
+                                className={`mt-1 w-full flex items-center justify-between gap-1 px-2 py-1 rounded-lg border text-[10px] font-bold transition cursor-pointer ${
+                                  isMonthsOpen
+                                    ? 'bg-[#002f6c] text-white border-[#002f6c]'
+                                    : 'bg-slate-50 hover:bg-blue-50 text-[#002f6c] border-slate-200'
+                                }`}
+                                title="Desplegar y editar los 12 meses (Enero a Diciembre) aquí mismo"
+                              >
+                                <span className="truncate">{summarizeActiveMonths(it.meses)}</span>
+                                {isMonthsOpen ? (
+                                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                              </button>
+                            </td>
+
+                            {/* 5. EJECUCIÓN REAL (MONTO COMPRADO + N° OC EDITABLES) */}
+                            <td className="py-2.5 px-2.5 min-w-[185px]">
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="any"
+                                  defaultValue={it.ejecutadoRaw || ''}
+                                  key={`exec-${it.id}-${it.ejecutadoRaw}`}
+                                  placeholder="0.00 ejecutado"
+                                  onBlur={(e) => {
+                                    const nextVal = round2(Math.max(0, Number(e.target.value) || 0));
+                                    if (Math.abs(nextVal - it.ejecutadoRaw) > 0.01) {
+                                      void updateItemInline(it.id, (prev) => ({
+                                        ...prev,
+                                        montoEjecutado: nextVal,
+                                      }));
+                                    }
+                                  }}
+                                  className="w-24 px-2 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-900 focus:outline-none focus:border-[#002f6c]"
+                                  title="Monto real ejecutado / comprado (Bs.)"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void updateItemInline(it.id, (prev) => ({
+                                      ...prev,
+                                      montoEjecutado:
+                                        it.totalProgramadoAnual > 0
+                                          ? it.totalProgramadoAnual
+                                          : it.totalCantidadPrecio,
+                                    }))
+                                  }
+                                  className="px-2 py-1 rounded-lg bg-emerald-100 hover:bg-emerald-200 text-emerald-900 text-[10px] font-bold cursor-pointer"
+                                  title="Marcar compra ejecutada al 100%"
+                                >
+                                  100%
+                                </button>
+                              </div>
+
+                              <input
+                                type="text"
+                                defaultValue={it.nroOrdenCompra || ''}
+                                key={`oc-${it.id}-${it.nroOrdenCompra || ''}`}
+                                placeholder="N° OC / Contrato..."
+                                onBlur={(e) => {
+                                  const val = e.target.value.trim().toUpperCase();
+                                  if (val !== (it.nroOrdenCompra || '')) {
+                                    void updateItemInline(it.id, (prev) => ({
+                                      ...prev,
+                                      nroOrdenCompra: val,
+                                    }));
+                                  }
+                                }}
+                                className="w-full mt-1 px-1.5 py-0.5 rounded border border-transparent hover:border-slate-300 focus:border-[#002f6c] bg-transparent focus:bg-white font-mono text-[10px] text-[#002f6c] focus:outline-none"
+                              />
+
+                              <div className="mt-1">
+                                <div className="flex items-center justify-between text-[10px] font-bold">
+                                  <span
+                                    className={
+                                      it.porcentajeEjecucion >= 75
+                                        ? 'text-emerald-700'
+                                        : it.porcentajeEjecucion > 0
+                                        ? 'text-amber-700'
+                                        : 'text-slate-400'
+                                    }
+                                  >
+                                    {it.porcentajeEjecucion}% ejecutado
+                                  </span>
+                                </div>
+                                <div className="h-1.5 bg-slate-200 rounded-full overflow-hidden mt-0.5">
+                                  <div
+                                    className={`h-full rounded-full ${
+                                      it.porcentajeEjecucion >= 75
+                                        ? 'bg-emerald-600'
+                                        : it.porcentajeEjecucion > 0
+                                        ? 'bg-amber-500'
+                                        : 'bg-slate-300'
+                                    }`}
+                                    style={{ width: `${Math.min(100, it.porcentajeEjecucion)}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </td>
+
+                            {/* 6. 100% CORPORACIÓN */}
+                            <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                              <div className="font-bold text-[#002f6c] text-xs">
+                                Bs. {formatBs(it.totalBruto100)}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                Neto 87%: {formatBs(it.totalNeto87)}
+                              </div>
+                            </td>
+
+                            {/* 7. ESTADO Y ACCIONES */}
+                            <td className="py-2.5 px-2.5 text-center whitespace-nowrap">
+                              <select
+                                value={it.status}
+                                onChange={(e) => {
+                                  const nextSt = e.target.value as GastosItemStatus;
+                                  void updateItemInline(it.id, (prev) => ({
+                                    ...prev,
+                                    status: nextSt,
+                                  }));
+                                }}
+                                className={`text-[10.5px] font-bold px-2 py-1 rounded-lg border mb-1.5 cursor-pointer ${
+                                  it.status === 'Aprobado Corporación'
+                                    ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                                    : it.status === 'Validado'
+                                    ? 'bg-blue-50 text-blue-900 border-blue-300'
+                                    : it.status === 'Enviado a Área'
+                                    ? 'bg-amber-50 text-amber-900 border-amber-300'
+                                    : 'bg-slate-100 text-slate-700 border-slate-300'
+                                }`}
+                              >
+                                <option value="Borrador">Borrador</option>
+                                <option value="Enviado a Área">Enviado a Área</option>
+                                <option value="Validado">Validado</option>
+                                <option value="Aprobado Corporación">Aprobado Corp.</option>
+                              </select>
+
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditItemModal(it)}
+                                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-blue-100 text-[#002f6c] cursor-pointer"
+                                  title="Abrir formulario completo"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDuplicateItem(it)}
+                                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-amber-100 text-amber-800 cursor-pointer"
+                                  title="Duplicar gasto"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleDeleteItem(it)}
+                                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-red-700 cursor-pointer"
+                                  title="Eliminar gasto"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+
+                          {/* FILA DESPLEGABLE DE EDICIÓN EN LÍNEA DE LOS 12 MESES (ENE–DIC) */}
+                          {isMonthsOpen && (
+                            <tr className="bg-blue-50/60 border-b border-blue-200">
+                              <td colSpan={7} className="p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                  <span className="text-[11px] font-bold text-[#001e47] flex items-center gap-1.5">
+                                    <Calendar className="w-3.5 h-3.5 text-[#002f6c]" />
+                                    Edición directa de meses (Ene–Dic) · Total esperado: Bs.{' '}
+                                    {formatBs(it.totalCantidadPrecio)} · Suma actual: Bs.{' '}
+                                    {formatBs(it.totalProgramadoAnual)}
+                                  </span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void updateItemInline(it.id, (prev) => ({
+                                          ...prev,
+                                          meses: distributeEqually12Months(it.totalCantidadPrecio),
+                                        }))
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-[#002f6c] text-white text-[10.5px] font-bold cursor-pointer"
+                                    >
+                                      Dividir en 12 meses
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void updateItemInline(it.id, (prev) => ({
+                                          ...prev,
+                                          meses: distributeQuarterly(it.totalCantidadPrecio),
+                                        }))
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-blue-100 text-[#002f6c] text-[10.5px] font-bold cursor-pointer"
+                                    >
+                                      Trimestral
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void updateItemInline(it.id, (prev) => ({
+                                          ...prev,
+                                          meses: emptyMonthlySchedule(),
+                                        }))
+                                      }
+                                      className="px-2 py-1 rounded-lg bg-white border border-slate-300 text-slate-700 text-[10.5px] font-bold cursor-pointer"
+                                    >
+                                      Poner en 0
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-1.5">
+                                  {GASTOS_MONTHS.map((m) => (
+                                    <div
+                                      key={m.key}
+                                      className="bg-white rounded-lg border border-blue-200 p-1.5"
+                                    >
+                                      <label className="block text-[9.5px] font-bold text-slate-500">
+                                        {m.shortLabel}
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="any"
+                                        defaultValue={it.meses[m.key] || ''}
+                                        key={`m-${it.id}-${m.key}-${it.meses[m.key]}`}
+                                        placeholder="0"
+                                        onBlur={(e) => {
+                                          const val = round2(Math.max(0, Number(e.target.value) || 0));
+                                          if (Math.abs(val - (it.meses[m.key] || 0)) > 0.01) {
+                                            void updateItemInline(it.id, (prev) => ({
+                                              ...prev,
+                                              meses: {
+                                                ...prev.meses,
+                                                [m.key]: val,
+                                              },
+                                            }));
+                                          }
+                                        }}
+                                        className="w-full text-[11px] font-bold text-slate-900 focus:outline-none border-b border-transparent focus:border-[#002f6c]"
+                                      />
+                                    </div>
+                                  ))}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
                   </tbody>
                   <tfoot>
                     <tr className="bg-slate-900 text-white font-bold text-xs">
                       <td colSpan={3} className="py-3 px-3">
                         SUBTOTAL FILTRADO ({filteredItems.length} requerimiento(s))
                       </td>
-                      <td className="py-3 px-3 text-right">
+                      <td className="py-3 px-3">
                         Bs.{' '}
                         {formatBs(
                           round2(filteredItems.reduce((a, b) => a + b.totalCantidadPrecio, 0))
@@ -1666,19 +2021,123 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       )}
 
       {/* =================================================================== */}
-      {/* VISTA 3: UNIDADES DE ENDE DEORURO, TOPES Y PLANILLAS POR ÁREA       */}
+      {/* VISTA 3: ESTADÍSTICAS Y GRÁFICOS EJECUTIVOS                         */}
+      {/* =================================================================== */}
+      {activeTab === 'estadisticas' && (
+        <GastosEstadisticasView
+          workspace={workspace}
+          computedItems={computedItems}
+          versions={versions}
+        />
+      )}
+
+      {/* =================================================================== */}
+      {/* VISTA 4: UNIDADES 100% EDITABLES, TOPES Y PLANILLAS POR ÁREA        */}
       {/* =================================================================== */}
       {activeTab === 'unidades' && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 space-y-3">
             <div>
               <h3 className="text-sm font-bold text-[#001e47]">
-                Control por Unidades de ENDE DEORURO · Topes y Envío de Planillas a Cada Área
+                Unidades Organizacionales de ENDE DEORURO (100% Editables) · Topes y Exportación por Área
               </h3>
               <p className="text-xs text-slate-600">
-                Asigna el Tope Presupuestario por unidad y descarga en 1 clic el Excel individual de
-                cualquier área para enviarlo a validación.
+                Puedes editar el nombre, sigla, macro-área, sistema por defecto o tope de cualquier
+                unidad, agregar nuevas áreas o eliminarlas.
               </p>
+            </div>
+
+            {/* Formulario rápido para crear una nueva Unidad Organizacional */}
+            <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 bg-white p-3 rounded-xl border border-slate-200 text-xs">
+              <input
+                type="text"
+                maxLength={10}
+                placeholder="Sigla (ej. PLANTA)"
+                value={newUnitCode}
+                onChange={(e) => setNewUnitCode(e.target.value.toUpperCase())}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono font-bold"
+              />
+              <input
+                type="text"
+                placeholder="Nombre de la Nueva Unidad / Área"
+                value={newUnitName}
+                onChange={(e) => setNewUnitName(e.target.value)}
+                className="sm:col-span-2 px-2.5 py-1.5 rounded-lg border border-slate-300 font-semibold"
+              />
+              <select
+                value={newUnitMacro}
+                onChange={(e) => setNewUnitMacro(e.target.value as GastosMacroArea)}
+                className="px-2 py-1.5 rounded-lg border border-slate-300 font-bold"
+              >
+                <option value="ADM">ADM</option>
+                <option value="COM">COM</option>
+                <option value="OP">OP</option>
+              </select>
+              <select
+                value={newUnitSistema}
+                onChange={(e) => setNewUnitSistema(e.target.value)}
+                className="px-2 py-1.5 rounded-lg border border-slate-300 font-semibold"
+              >
+                {uniqueSistemas.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+              <div className="flex gap-1.5">
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Tope Bs."
+                  value={newUnitTope}
+                  onChange={(e) => setNewUnitTope(e.target.value)}
+                  className="w-full px-2 py-1.5 rounded-lg border border-slate-300 font-bold"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const codeClean = newUnitCode.trim().toUpperCase();
+                    const nameClean = newUnitName.trim();
+                    if (!codeClean || !nameClean) {
+                      Swal.fire({
+                        icon: 'warning',
+                        title: 'Datos incompletos',
+                        text: 'Ingresa la sigla y el nombre de la unidad.',
+                      });
+                      return;
+                    }
+                    if (workspace.unidades.some((u) => u.code === codeClean)) {
+                      Swal.fire({
+                        icon: 'warning',
+                        title: 'Sigla duplicada',
+                        text: `Ya existe una unidad con la sigla ${codeClean}.`,
+                      });
+                      return;
+                    }
+                    const nextUnit: GastosOrgUnit = {
+                      code: codeClean,
+                      name: nameClean,
+                      macroArea: newUnitMacro,
+                      defaultSistema: newUnitSistema,
+                    };
+                    const topeVal = Math.max(0, Number(newUnitTope) || 0);
+                    setNewUnitCode('');
+                    setNewUnitName('');
+                    setNewUnitTope('');
+                    void persistWorkspaceUpdate({
+                      ...workspace,
+                      unidades: [...workspace.unidades, nextUnit],
+                      topesPorUnidad: {
+                        ...workspace.topesPorUnidad,
+                        ...(topeVal > 0 ? { [codeClean]: topeVal } : {}),
+                      },
+                    });
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-[#002f6c] hover:bg-[#003876] text-white font-bold shrink-0 cursor-pointer"
+                >
+                  + Unidad
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1686,108 +2145,224 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-[#001e47] text-white uppercase text-[10.5px]">
-                  <th className="py-3 px-4">Macro-Área</th>
-                  <th className="py-3 px-4">Unidad Organizacional</th>
-                  <th className="py-3 px-4 text-center">Ítems</th>
-                  <th className="py-3 px-4 text-right">Neto 87% (Bs.)</th>
-                  <th className="py-3 px-4 text-right">100% Corp. (Bs.)</th>
-                  <th className="py-3 px-4 text-right">Tope Presupuestario (Bs.)</th>
-                  <th className="py-3 px-4">Ejecución vs. Tope</th>
-                  <th className="py-3 px-4 text-center">Acciones para el Área</th>
+                  <th className="py-3 px-3">Macro-Área</th>
+                  <th className="py-3 px-3">Sigla y Nombre de Unidad (Editable)</th>
+                  <th className="py-3 px-3">Sistema por Defecto</th>
+                  <th className="py-3 px-3 text-center">Ítems</th>
+                  <th className="py-3 px-3 text-right">100% Corp. (Bs.)</th>
+                  <th className="py-3 px-3 text-right">Tope Presupuestario</th>
+                  <th className="py-3 px-3">Ejecución vs. Tope</th>
+                  <th className="py-3 px-3 text-center">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
-                {unitSummaries.map(({ unit, itemsCount, totalNeto87, totalBruto100, tope, exceedsTope, pctTope }) => (
-                  <tr key={unit.code} className="hover:bg-blue-50/30">
-                    <td className="py-2.5 px-4">
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                          GASTOS_MACRO_AREAS[unit.macroArea].badgeClass
-                        }`}
-                      >
-                        {unit.macroArea}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-4">
-                      <div className="font-bold text-slate-900">
-                        {unit.name}{' '}
-                        <span className="text-[10px] text-[#002f6c]">({unit.code})</span>
-                      </div>
-                      <div className="text-[10px] text-slate-500">{unit.defaultSistema}</div>
-                    </td>
-                    <td className="py-2.5 px-4 text-center font-bold">{itemsCount}</td>
-                    <td className="py-2.5 px-4 text-right font-semibold">
-                      {formatBs(totalNeto87)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-bold text-[#002f6c]">
-                      {formatBs(totalBruto100)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right">
-                      <input
-                        type="number"
-                        min={0}
-                        step="100"
-                        value={tope || ''}
-                        placeholder="Sin tope"
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value) || 0);
-                          void persistWorkspaceUpdate({
-                            ...workspace,
-                            topesPorUnidad: {
-                              ...workspace.topesPorUnidad,
-                              [unit.code]: val,
-                            },
-                          });
-                        }}
-                        className="w-28 text-right px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold focus:outline-none focus:border-[#002f6c]"
-                      />
-                    </td>
-                    <td className="py-2.5 px-4 min-w-[150px]">
-                      {tope <= 0 ? (
-                        <span className="text-[10px] text-slate-400">Sin tope fijado</span>
-                      ) : (
-                        <div>
-                          <div className="flex justify-between text-[10px] font-bold mb-1">
-                            <span className={exceedsTope ? 'text-red-700' : 'text-emerald-800'}>
-                              {pctTope}%
-                            </span>
-                            {exceedsTope && (
-                              <span className="text-red-700 font-bold">¡Tope excedido!</span>
-                            )}
-                          </div>
-                          <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
-                            <div
-                              className={`h-full ${exceedsTope ? 'bg-red-600' : 'bg-emerald-600'}`}
-                              style={{ width: `${Math.min(100, pctTope)}%` }}
-                            />
-                          </div>
+                {unitSummaries.map(
+                  ({ unit, itemsCount, totalBruto100, tope, exceedsTope, pctTope }) => (
+                    <tr key={unit.code} className="hover:bg-blue-50/30">
+                      <td className="py-2.5 px-3">
+                        <select
+                          value={unit.macroArea}
+                          onChange={(e) => {
+                            const nextM = e.target.value as GastosMacroArea;
+                            void persistWorkspaceUpdate({
+                              ...workspace,
+                              unidades: workspace.unidades.map((u) =>
+                                u.code === unit.code ? { ...u, macroArea: nextM } : u
+                              ),
+                            });
+                          }}
+                          className={`text-[10px] font-bold px-2 py-1 rounded-md border cursor-pointer ${
+                            GASTOS_MACRO_AREAS[unit.macroArea].badgeClass
+                          }`}
+                        >
+                          <option value="ADM">ADM</option>
+                          <option value="COM">COM</option>
+                          <option value="OP">OP</option>
+                        </select>
+                      </td>
+
+                      <td className="py-2.5 px-3 min-w-[260px]">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            maxLength={10}
+                            defaultValue={unit.code}
+                            key={`ucode-${unit.code}`}
+                            onBlur={(e) => {
+                              const nextCode = e.target.value.trim().toUpperCase();
+                              if (!nextCode || nextCode === unit.code) return;
+                              if (workspace.unidades.some((u) => u.code === nextCode)) {
+                                e.target.value = unit.code;
+                                return;
+                              }
+                              const nextTopes = { ...workspace.topesPorUnidad };
+                              if (nextTopes[unit.code] !== undefined) {
+                                nextTopes[nextCode] = nextTopes[unit.code];
+                                delete nextTopes[unit.code];
+                              }
+                              void persistWorkspaceUpdate({
+                                ...workspace,
+                                unidades: workspace.unidades.map((u) =>
+                                  u.code === unit.code ? { ...u, code: nextCode } : u
+                                ),
+                                items: workspace.items.map((it) =>
+                                  it.unitCode === unit.code ? { ...it, unitCode: nextCode } : it
+                                ),
+                                topesPorUnidad: nextTopes,
+                              });
+                            }}
+                            className="w-16 px-1.5 py-1 rounded border border-slate-300 bg-slate-50 font-mono text-[11px] font-bold text-[#002f6c]"
+                            title="Editar sigla de la unidad"
+                          />
+                          <input
+                            type="text"
+                            defaultValue={unit.name}
+                            key={`uname-${unit.code}-${unit.name}`}
+                            onBlur={(e) => {
+                              const nextName = e.target.value.trim();
+                              if (nextName && nextName !== unit.name) {
+                                void persistWorkspaceUpdate({
+                                  ...workspace,
+                                  unidades: workspace.unidades.map((u) =>
+                                    u.code === unit.code ? { ...u, name: nextName } : u
+                                  ),
+                                });
+                              }
+                            }}
+                            className="flex-1 px-2 py-1 rounded border border-transparent hover:border-slate-300 focus:border-[#002f6c] bg-transparent focus:bg-white font-bold text-slate-900 focus:outline-none"
+                            title="Editar nombre de la unidad"
+                          />
                         </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-center whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openNewItemModal(unit.code, unit.macroArea)}
-                          className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#002f6c] font-bold text-[11px] border border-blue-200 cursor-pointer"
+                      </td>
+
+                      <td className="py-2.5 px-3">
+                        <select
+                          value={unit.defaultSistema}
+                          onChange={(e) => {
+                            const nextSys = e.target.value;
+                            void persistWorkspaceUpdate({
+                              ...workspace,
+                              unidades: workspace.unidades.map((u) =>
+                                u.code === unit.code ? { ...u, defaultSistema: nextSys } : u
+                              ),
+                            });
+                          }}
+                          className="px-2 py-1 rounded border border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-700"
                         >
-                          + Gasto
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void downloadAreaUnitExcel(workspace, { unitCode: unit.code })
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-[11px] border border-emerald-300 cursor-pointer"
-                          title={`Descargar planilla Excel individual para ${unit.name}`}
-                        >
-                          <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                          <span>Excel Área</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                          {uniqueSistemas.map((s) => (
+                            <option key={s} value={s}>
+                              {s}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      <td className="py-2.5 px-3 text-center font-bold">{itemsCount}</td>
+                      <td className="py-2.5 px-3 text-right font-bold text-[#002f6c]">
+                        {formatBs(totalBruto100)}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-right">
+                        <input
+                          type="number"
+                          min={0}
+                          step="100"
+                          defaultValue={tope || ''}
+                          key={`tope-${unit.code}-${tope}`}
+                          placeholder="Sin tope"
+                          onBlur={(e) => {
+                            const val = Math.max(0, Number(e.target.value) || 0);
+                            if (val !== tope) {
+                              void persistWorkspaceUpdate({
+                                ...workspace,
+                                topesPorUnidad: {
+                                  ...workspace.topesPorUnidad,
+                                  [unit.code]: val,
+                                },
+                              });
+                            }
+                          }}
+                          className="w-28 text-right px-2 py-1 rounded-lg border border-slate-300 text-xs font-bold focus:outline-none focus:border-[#002f6c]"
+                        />
+                      </td>
+
+                      <td className="py-2.5 px-3 min-w-[140px]">
+                        {tope <= 0 ? (
+                          <span className="text-[10px] text-slate-400">Sin tope fijado</span>
+                        ) : (
+                          <div>
+                            <div className="flex justify-between text-[10px] font-bold mb-1">
+                              <span className={exceedsTope ? 'text-red-700' : 'text-emerald-800'}>
+                                {pctTope}%
+                              </span>
+                              {exceedsTope && (
+                                <span className="text-red-700 font-bold">¡Excedido!</span>
+                              )}
+                            </div>
+                            <div className="h-2 rounded-full bg-slate-200 overflow-hidden">
+                              <div
+                                className={`h-full ${
+                                  exceedsTope ? 'bg-red-600' : 'bg-emerald-600'
+                                }`}
+                                style={{ width: `${Math.min(100, pctTope)}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </td>
+
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openNewItemModal(unit.code, unit.macroArea)}
+                            className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#002f6c] font-bold text-[11px] border border-blue-200 cursor-pointer"
+                          >
+                            + Gasto
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void downloadAreaUnitExcel(workspace, { unitCode: unit.code })
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-bold text-[11px] border border-emerald-300 cursor-pointer"
+                            title={`Descargar Excel individual para ${unit.name}`}
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>Excel</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (workspace.unidades.length <= 1) return;
+                              const ask = await Swal.fire({
+                                icon: 'warning',
+                                title: `¿Eliminar unidad ${unit.name}?`,
+                                text:
+                                  itemsCount > 0
+                                    ? `Tiene ${itemsCount} gasto(s) asociados que conservarán la sigla ${unit.code}.`
+                                    : 'Se quitará del catálogo de unidades.',
+                                showCancelButton: true,
+                                confirmButtonColor: '#dc2626',
+                                confirmButtonText: 'Eliminar',
+                                cancelButtonText: 'Cancelar',
+                              });
+                              if (!ask.isConfirmed) return;
+                              void persistWorkspaceUpdate({
+                                ...workspace,
+                                unidades: workspace.unidades.filter((u) => u.code !== unit.code),
+                              });
+                            }}
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-red-700 cursor-pointer"
+                            title="Eliminar unidad"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                )}
               </tbody>
             </table>
           </div>
@@ -1795,21 +2370,19 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
       )}
 
       {/* =================================================================== */}
-      {/* VISTA 4: CATÁLOGOS ENDE DEORURO (CCO Y PARTIDAS) + CONFIGURACIÓN    */}
+      {/* VISTA 5: CATÁLOGOS CCO Y PARTIDAS 100% EDITABLES                    */}
       {/* =================================================================== */}
       {activeTab === 'catalogos' && (
         <div className="space-y-5">
-          {/* Regla Tributaria 87% vs 100% y Gestión de Versión */}
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1 max-w-2xl">
               <h3 className="text-sm font-bold text-[#001e47]">
                 Regla de Cálculo IVA (87% Neto vs. 100% Facturado para ENDE Corporación)
               </h3>
               <p className="text-xs text-slate-600">
-                En el modelo corporativo de referencia, las hojas ADM/COM/OP registran el valor neto
-                (87%) y la hoja final divide entre 0.87 para obtener el 100% presupuestario. Si algún
-                año prefieres cargar montos con factura al 100%, puedes cambiarlo aquí y todo se
-                recalcula al instante.
+                En el modelo corporativo, las hojas ADM/COM/OP registran el valor neto (87%) y la
+                hoja final divide entre 0.87 para obtener el 100%. Puedes alternar la base cuando lo
+                requieras.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1844,15 +2417,14 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            {/* Catálogo de Centros de Costo (CCO) de ENDE DEORURO */}
+            {/* Catálogo de Centros de Costo (CCO) 100% Editable */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="px-4 py-3 bg-[#001e47] text-white border-b-2 border-amber-400">
                 <h4 className="text-xs font-bold uppercase">
-                  Centros de Costo (CCO) · Sistemas Eléctricos ENDE DEORURO ({workspace.centros.length})
+                  Centros de Costo (CCO) · 100% Editables ({workspace.centros.length})
                 </h4>
                 <p className="text-[10.5px] text-blue-200">
-                  Al editar cualquier código CCO de 5 dígitos se actualizan automáticamente todos los
-                  códigos de 12 dígitos.
+                  Edita Macro-Área, Sistema, Nombre de Centro o Código CCO, o elimina/crea centros.
                 </p>
               </div>
 
@@ -1908,64 +2480,119 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                 </button>
               </div>
 
-              <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-200 text-xs">
+              <div className="max-h-[460px] overflow-y-auto divide-y divide-slate-200 text-xs">
                 {workspace.centros.map((c) => (
                   <div key={c.id} className="p-2.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex items-center gap-1.5">
-                        <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                        <select
+                          value={c.macroArea}
+                          onChange={(e) => {
+                            const nextArea = e.target.value as GastosMacroArea;
+                            void persistWorkspaceUpdate({
+                              ...workspace,
+                              centros: workspace.centros.map((x) =>
+                                x.id === c.id ? { ...x, macroArea: nextArea } : x
+                              ),
+                            });
+                          }}
+                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border cursor-pointer ${
                             GASTOS_MACRO_AREAS[c.macroArea].badgeClass
                           }`}
                         >
-                          {c.macroArea}
-                        </span>
-                        <span className="font-bold text-slate-900 truncate">{c.sistema}</span>
+                          <option value="ADM">ADM</option>
+                          <option value="COM">COM</option>
+                          <option value="OP">OP</option>
+                        </select>
+
+                        <input
+                          type="text"
+                          defaultValue={c.sistema}
+                          key={`csys-${c.id}-${c.sistema}`}
+                          onBlur={(e) => {
+                            const val = e.target.value.trim().toUpperCase();
+                            if (val && val !== c.sistema) {
+                              void persistWorkspaceUpdate({
+                                ...workspace,
+                                centros: workspace.centros.map((x) =>
+                                  x.id === c.id ? { ...x, sistema: val } : x
+                                ),
+                              });
+                            }
+                          }}
+                          className="flex-1 font-bold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-[#002f6c] focus:outline-none"
+                          title="Editar nombre del Sistema"
+                        />
                       </div>
+
                       <input
                         type="text"
-                        value={c.centroNombre}
-                        onChange={(e) => {
-                          const val = e.target.value.toUpperCase();
-                          void persistWorkspaceUpdate({
-                            ...workspace,
-                            centros: workspace.centros.map((x) =>
-                              x.id === c.id ? { ...x, centroNombre: val } : x
-                            ),
-                          });
+                        defaultValue={c.centroNombre}
+                        key={`cnom-${c.id}-${c.centroNombre}`}
+                        onBlur={(e) => {
+                          const val = e.target.value.trim().toUpperCase();
+                          if (val && val !== c.centroNombre) {
+                            void persistWorkspaceUpdate({
+                              ...workspace,
+                              centros: workspace.centros.map((x) =>
+                                x.id === c.id ? { ...x, centroNombre: val } : x
+                              ),
+                            });
+                          }
                         }}
-                        className="w-full text-[11px] text-slate-600 bg-transparent border-b border-transparent focus:border-blue-400 focus:outline-none mt-0.5"
+                        className="w-full text-[11px] text-slate-600 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-400 focus:outline-none"
+                        title="Editar descripción del Centro de Costo"
                       />
                     </div>
+
                     <input
                       type="text"
                       maxLength={6}
-                      value={c.cco}
-                      onChange={(e) => {
+                      defaultValue={c.cco}
+                      key={`ccco-${c.id}-${c.cco}`}
+                      onBlur={(e) => {
                         const val = e.target.value.trim();
-                        void persistWorkspaceUpdate({
-                          ...workspace,
-                          centros: workspace.centros.map((x) =>
-                            x.id === c.id ? { ...x, cco: val } : x
-                          ),
-                        });
+                        if (val && val !== c.cco) {
+                          void persistWorkspaceUpdate({
+                            ...workspace,
+                            centros: workspace.centros.map((x) =>
+                              x.id === c.id ? { ...x, cco: val } : x
+                            ),
+                          });
+                        }
                       }}
                       className="w-20 text-center font-mono font-bold px-2 py-1 rounded-lg border border-slate-300 bg-amber-50/50 text-[#001e47]"
                       title="Código CCO editable"
                     />
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (workspace.centros.length <= 1) return;
+                        void persistWorkspaceUpdate({
+                          ...workspace,
+                          centros: workspace.centros.filter((x) => x.id !== c.id),
+                        });
+                      }}
+                      className="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-red-700 cursor-pointer"
+                      title="Eliminar Centro de Costo"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 ))}
               </div>
             </div>
 
-            {/* Catálogo de Partidas / Cuentas Corporativas */}
+            {/* Catálogo de Partidas / Cuentas Corporativas 100% Editable */}
             <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="px-4 py-3 bg-[#001e47] text-white border-b-2 border-amber-400">
                 <h4 className="text-xs font-bold uppercase">
-                  Partidas y Cuentas Corporativas ({workspace.partidas.length} Cuentas Oficiales)
+                  Partidas y Cuentas Corporativas · 100% Editables ({workspace.partidas.length})
                 </h4>
                 <p className="text-[10.5px] text-blue-200">
-                  Grupos 52, 54, 55, 57, 59 y 61 del clasificador presupuestario de ENDE Corporación.
+                  Edita Código CNT, Nombre, Grupo (52..61) o haz clic en ADM/COM/OP para activar o
+                  desactivar áreas.
                 </p>
               </div>
 
@@ -1990,24 +2617,15 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                   onChange={(e) => {
                     const g = e.target.value;
                     setNewPartidaGrp(g);
-                    const mapGrp: Record<string, string> = {
-                      '52': 'CONTRATACION DE SERVICIOS',
-                      '54': 'MATERIALES, REPUESTOS, COMBUSTIBLES Y LUBRICANTES',
-                      '55': 'OTROS GASTOS ASOCIADOS AL PERSONAL',
-                      '57': 'SERVICIOS GENERALES',
-                      '59': 'TRIBUTOS Y APORTES',
-                      '61': 'OTROS GASTOS - AJUSTES',
-                    };
-                    if (mapGrp[g]) setNewPartidaGrupo(mapGrp[g]);
+                    if (GRUPO_NAMES_MAP[g]) setNewPartidaGrupo(GRUPO_NAMES_MAP[g]);
                   }}
                   className="px-2 py-1.5 rounded-lg border border-slate-300 bg-white font-bold"
                 >
-                  <option value="52">Grp 52</option>
-                  <option value="54">Grp 54</option>
-                  <option value="55">Grp 55</option>
-                  <option value="57">Grp 57</option>
-                  <option value="59">Grp 59</option>
-                  <option value="61">Grp 61</option>
+                  {Object.keys(GRUPO_NAMES_MAP).map((g) => (
+                    <option key={g} value={g}>
+                      Grp {g}
+                    </option>
+                  ))}
                 </select>
                 <button
                   type="button"
@@ -2036,29 +2654,128 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                 </button>
               </div>
 
-              <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-200 text-xs">
+              <div className="max-h-[460px] overflow-y-auto divide-y divide-slate-200 text-xs">
                 {workspace.partidas.map((pt) => (
                   <div key={pt.cnt} className="p-2.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-bold text-slate-900">
-                        <span className="font-mono text-[#002f6c] mr-1.5">{pt.cnt}</span>
-                        {pt.cuenta}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={6}
+                          defaultValue={pt.cnt}
+                          key={`pcnt-${pt.cnt}`}
+                          onBlur={(e) => {
+                            const nextCnt = e.target.value.trim();
+                            if (!nextCnt || nextCnt === pt.cnt) return;
+                            if (workspace.partidas.some((x) => x.cnt === nextCnt)) {
+                              e.target.value = pt.cnt;
+                              return;
+                            }
+                            void persistWorkspaceUpdate({
+                              ...workspace,
+                              partidas: workspace.partidas.map((x) =>
+                                x.cnt === pt.cnt ? { ...x, cnt: nextCnt } : x
+                              ),
+                              items: workspace.items.map((it) =>
+                                it.cnt === pt.cnt ? { ...it, cnt: nextCnt } : it
+                              ),
+                            });
+                          }}
+                          className="w-16 px-1.5 py-0.5 rounded border border-slate-300 bg-slate-50 font-mono font-bold text-[#002f6c]"
+                          title="Editar código CNT de 5 dígitos"
+                        />
+
+                        <input
+                          type="text"
+                          defaultValue={pt.cuenta}
+                          key={`pname-${pt.cnt}-${pt.cuenta}`}
+                          onBlur={(e) => {
+                            const nextCuenta = e.target.value.trim().toUpperCase();
+                            if (nextCuenta && nextCuenta !== pt.cuenta) {
+                              void persistWorkspaceUpdate({
+                                ...workspace,
+                                partidas: workspace.partidas.map((x) =>
+                                  x.cnt === pt.cnt ? { ...x, cuenta: nextCuenta } : x
+                                ),
+                              });
+                            }
+                          }}
+                          className="flex-1 font-bold text-slate-900 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-[#002f6c] focus:outline-none"
+                          title="Editar nombre de la Cuenta"
+                        />
                       </div>
-                      <div className="text-[10.5px] text-slate-500">
-                        Grupo {pt.grp}: {pt.grupo}
+
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={pt.grp}
+                          onChange={(e) => {
+                            const g = e.target.value;
+                            void persistWorkspaceUpdate({
+                              ...workspace,
+                              partidas: workspace.partidas.map((x) =>
+                                x.cnt === pt.cnt
+                                  ? { ...x, grp: g, grupo: GRUPO_NAMES_MAP[g] || x.grupo }
+                                  : x
+                              ),
+                            });
+                          }}
+                          className="text-[10px] font-bold px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-700 cursor-pointer"
+                        >
+                          {Object.keys(GRUPO_NAMES_MAP).map((g) => (
+                            <option key={g} value={g}>
+                              Grupo {g}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="text-[10px] text-slate-500 truncate">{pt.grupo}</span>
                       </div>
                     </div>
+
                     <div className="flex items-center gap-1 shrink-0">
-                      {pt.areas.map((a) => (
-                        <span
-                          key={a}
-                          className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded border ${
-                            GASTOS_MACRO_AREAS[a].badgeClass
-                          }`}
-                        >
-                          {a}
-                        </span>
-                      ))}
+                      {(['ADM', 'COM', 'OP'] as GastosMacroArea[]).map((a) => {
+                        const active = pt.areas.includes(a);
+                        return (
+                          <button
+                            key={a}
+                            type="button"
+                            onClick={() => {
+                              const nextAreas = active
+                                ? pt.areas.filter((x) => x !== a)
+                                : [...pt.areas, a];
+                              if (nextAreas.length === 0) return;
+                              void persistWorkspaceUpdate({
+                                ...workspace,
+                                partidas: workspace.partidas.map((x) =>
+                                  x.cnt === pt.cnt ? { ...x, areas: nextAreas } : x
+                                ),
+                              });
+                            }}
+                            className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded border cursor-pointer ${
+                              active
+                                ? GASTOS_MACRO_AREAS[a].badgeClass
+                                : 'bg-slate-100 text-slate-400 border-slate-200 opacity-60'
+                            }`}
+                            title={`Activar/desactivar cuenta en ${a}`}
+                          >
+                            {a}
+                          </button>
+                        );
+                      })}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (workspace.partidas.length <= 1) return;
+                          void persistWorkspaceUpdate({
+                            ...workspace,
+                            partidas: workspace.partidas.filter((x) => x.cnt !== pt.cnt),
+                          });
+                        }}
+                        className="p-1.5 rounded-lg bg-slate-100 hover:bg-red-100 text-red-700 cursor-pointer ml-1"
+                        title="Eliminar Partida"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -2066,17 +2783,6 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
             </div>
           </div>
         </div>
-      )}
-
-      {/* =================================================================== */}
-      {/* VISTA 2.5: ESTADÍSTICAS Y GRÁFICOS EJECUTIVOS                       */}
-      {/* =================================================================== */}
-      {activeTab === 'estadisticas' && (
-        <GastosEstadisticasView
-          workspace={workspace}
-          computedItems={computedItems}
-          versions={versions}
-        />
       )}
 
       {/* =================================================================== */}
@@ -2112,8 +2818,10 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSaveItemForm(e)} className="p-5 sm:p-6 space-y-5 max-h-[82vh] overflow-y-auto">
-              {/* Bloque 1: Área, Unidad, Sistema y Partida */}
+            <form
+              onSubmit={(e) => void handleSaveItemForm(e)}
+              className="p-5 sm:p-6 space-y-5 max-h-[82vh] overflow-y-auto"
+            >
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
@@ -2208,7 +2916,6 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                 </div>
               </div>
 
-              {/* Bloque 2: Descripción, Ítem, Cantidad y Precio */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
@@ -2292,7 +2999,6 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                 </div>
               </div>
 
-              {/* Bloque 3: Distribución Mensual Inteligente Enero - Diciembre */}
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -2312,7 +3018,6 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                     </span>
                   </div>
 
-                  {/* Botones de llenado automático en 1 clic */}
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
@@ -2385,7 +3090,6 @@ export default function ModuloGastos({ homeSignal = 0 }: ModuloGastosProps) {
                 </div>
               </div>
 
-              {/* Bloque 4: Ejecución Real de Compra, Solicitante y Justificación */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 bg-emerald-50/60 border border-emerald-200 rounded-2xl p-3.5">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-emerald-900 mb-1">
